@@ -65,7 +65,7 @@ class ReviewViewModelTest {
         repository.sendDinners("a", listOf(dinner("g")))
         repository.sendRatings("g", "a", null)
         assertEquals(DinnerStatus.Unknown, viewModel.statusOf(viewModel.dinners[0]))
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         assertTrue(repository.submits.isEmpty())
     }
@@ -76,7 +76,7 @@ class ReviewViewModelTest {
     fun `it can't be changed until your saved ratings are in`() {
         val viewModel = ReviewViewModel(repository)
         repository.sendDinners("a", listOf(dinner("g")))
-        viewModel.editRating("g", "b", MemberDraft(punctuality = 1))
+        viewModel.editRating("g", "b") { MemberDraft(punctuality = 1) }
         repository.sendRatings("g", "a", mapOf("b" to stars))
         assertEquals(stars, viewModel.form()["b"])
     }
@@ -84,7 +84,7 @@ class ReviewViewModelTest {
     @Test
     fun `nothing is written before Submit, and an incomplete form can't be submitted`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", MemberDraft(punctuality = 4))
+        viewModel.editRating("g", "b") { MemberDraft(punctuality = 4) }
         viewModel.submitRatings("g")
         assertTrue(repository.submits.isEmpty())
         assertNull(viewModel.submitStateOf("g"))
@@ -93,7 +93,7 @@ class ReviewViewModelTest {
     @Test
     fun `a draft survives a group update and going back to the list`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         repository.sendDinners("a", listOf(dinner("g"), dinner("another", 2)))
         viewModel.closeDinner()
         assertNull(viewModel.openDinnerId)
@@ -104,7 +104,7 @@ class ReviewViewModelTest {
     @Test
     fun `a long note is capped while typing`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars.copy(notes = "x".repeat(600)))
+        viewModel.editRating("g", "b") { it.copy(notes = editedNote(it.notes, "x".repeat(600))) }
         assertEquals(500, viewModel.form().getValue("b").notes.length)
     }
 
@@ -113,7 +113,7 @@ class ReviewViewModelTest {
     @Test
     fun `submit writes one batch, says it's saving, and thanks you once it's confirmed`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         assertEquals(listOf("g_a_b"), repository.submits.single().documents.map { it.id })
         assertEquals(SubmitPhase.Saving, viewModel.phase())
@@ -125,7 +125,7 @@ class ReviewViewModelTest {
     @Test
     fun `without an answer for 3 seconds it's saved on the phone, then thanks you when it syncs`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         main.advanceBy(2_999)
         assertEquals(SubmitPhase.Saving, viewModel.phase())
@@ -141,7 +141,7 @@ class ReviewViewModelTest {
     @Test
     fun `a refusal says so and keeps the form`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         repository.sendRatings("g", "a", mapOf("b" to stars)) // the phone's copy
         repository.submits.single().answer.completeExceptionally(IllegalStateException("refused"))
@@ -153,7 +153,7 @@ class ReviewViewModelTest {
     @Test
     fun `a refusal after it was saved on the phone says so too`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         main.advanceBy(3_000)
         repository.submits.single().answer.completeExceptionally(IllegalStateException("refused"))
@@ -164,10 +164,10 @@ class ReviewViewModelTest {
     @Test
     fun `only the latest Submit updates the screen`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         main.advanceBy(3_000)
-        viewModel.editRating("g", "b", stars.copy(punctuality = 1))
+        viewModel.editRating("g", "b") { stars.copy(punctuality = 1) }
         viewModel.submitRatings("g")
         assertEquals(SubmitPhase.Saving, viewModel.phase())
 
@@ -178,13 +178,58 @@ class ReviewViewModelTest {
     }
 
     @Test
+    fun `an older Submit's confirmation doesn't drop the newer one's draft`() {
+        val newer = stars.copy(punctuality = 1)
+        val viewModel = openDinner()
+        viewModel.editRating("g", "b") { stars }
+        viewModel.submitRatings("g")
+        main.advanceBy(3_000)
+        viewModel.editRating("g", "b") { newer }
+        viewModel.submitRatings("g")
+        repository.sendRatings("g", "a", mapOf("b" to newer)) // the phone's copy, with both
+        repository.submits[0].answer.complete(Unit)
+        repository.submits[1].answer.completeExceptionally(IllegalStateException("refused"))
+        repository.sendRatings("g", "a", mapOf("b" to stars)) // the newer one rolled back
+        assertEquals(SubmitPhase.Failed, viewModel.phase())
+        assertEquals(newer, viewModel.form()["b"])
+    }
+
+    @Test
+    fun `once confirmed, the form follows what's saved`() {
+        val viewModel = openDinner()
+        viewModel.editRating("g", "b") { stars }
+        viewModel.submitRatings("g")
+        repository.sendRatings("g", "a", mapOf("b" to stars))
+        repository.submits.single().answer.complete(Unit)
+        val fromAnotherPhone = stars.copy(punctuality = 2)
+        repository.sendRatings("g", "a", mapOf("b" to fromAnotherPhone))
+        assertEquals(fromAnotherPhone, viewModel.form()["b"])
+    }
+
+    @Test
+    fun `a listener that failed is tried again`() {
+        val viewModel = ReviewViewModel(repository)
+        repository.sendDinners("a", null)
+        assertEquals(DinnersLoad.Failed, viewModel.dinnersLoad)
+        repository.sendDinners("a", listOf(dinner("g")))
+        main.advanceBy(ReviewViewModel.RETRY_AFTER_MILLIS)
+        assertEquals(DinnersLoad.Loaded, viewModel.dinnersLoad)
+
+        repository.sendRatings("g", "a", null)
+        assertEquals(DinnerStatus.Unknown, viewModel.statusOf(viewModel.dinners[0]))
+        repository.sendRatings("g", "a", emptyMap())
+        main.advanceBy(ReviewViewModel.RETRY_AFTER_MILLIS)
+        assertEquals(DinnerStatus.ToRate, viewModel.statusOf(viewModel.dinners[0]))
+    }
+
+    @Test
     fun `one dinner's Submit doesn't hide another's`() {
         val viewModel = openDinner()
         repository.sendDinners("a", listOf(dinner("g"), dinner("h", 2)))
         repository.sendRatings("h", "a", emptyMap())
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
-        viewModel.editRating("h", "b", stars)
+        viewModel.editRating("h", "b") { stars }
         viewModel.submitRatings("h")
         repository.submits[0].answer.completeExceptionally(IllegalStateException("refused"))
         repository.submits[1].answer.complete(Unit)
@@ -195,9 +240,9 @@ class ReviewViewModelTest {
     @Test
     fun `the form can't change while it's saving, and a second tap doesn't submit twice`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
-        viewModel.editRating("g", "b", stars.copy(punctuality = 1))
+        viewModel.editRating("g", "b") { stars.copy(punctuality = 1) }
         viewModel.submitRatings("g")
         assertEquals(1, repository.submits.size)
         assertEquals(stars, viewModel.form()["b"])
@@ -206,10 +251,10 @@ class ReviewViewModelTest {
     @Test
     fun `the thanks go once the form changes, and don't come back with the dinner`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         repository.submits.single().answer.complete(Unit)
-        viewModel.editRating("g", "b", stars.copy(punctuality = 1))
+        viewModel.editRating("g", "b") { stars.copy(punctuality = 1) }
         assertNull(viewModel.submitStateOf("g")?.message)
         viewModel.closeDinner()
         assertNull(viewModel.submitStateOf("g"))
@@ -218,7 +263,7 @@ class ReviewViewModelTest {
     @Test
     fun `saved ratings can be changed, and Submit overwrites them`() {
         val viewModel = openDinner(saved = mapOf("b" to stars))
-        viewModel.editRating("g", "b", viewModel.form().getValue("b").withScore(RatingCategory.Punctuality, 1))
+        viewModel.editRating("g", "b") { it.withScore(RatingCategory.Punctuality, 1) }
         viewModel.submitRatings("g")
         val document = repository.submits.single().documents.single()
         assertEquals("g_a_b", document.id)
@@ -231,7 +276,7 @@ class ReviewViewModelTest {
     @Test
     fun `signing out clears everything, and signing back in starts empty`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         repository.user.value = null
         assertNull(viewModel.userId)
         assertNull(viewModel.openDinnerId)
@@ -244,7 +289,7 @@ class ReviewViewModelTest {
     @Test
     fun `another user sees none of the last one's drafts, and their late answers change nothing`() {
         val viewModel = openDinner()
-        viewModel.editRating("g", "b", stars)
+        viewModel.editRating("g", "b") { stars }
         viewModel.submitRatings("g")
         repository.user.value = "b"
         repository.sendDinners("b", listOf(dinner("g")))

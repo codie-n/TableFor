@@ -206,6 +206,10 @@ class ReviewTest {
 
     private val drafts = ReviewDrafts("a")
 
+    /** Changes a member's card to this draft, with nothing saved. */
+    private fun ReviewDrafts.set(memberId: String, draft: MemberDraft, saved: MemberDraft? = null) =
+        edit("g", memberId, saved) { draft }
+
     @Test
     fun `the form fills from the saved ratings`() {
         val form = drafts.form("g", listOf(ben, chloe), mapOf("b" to stars))
@@ -215,16 +219,25 @@ class ReviewTest {
 
     @Test
     fun `a change lies over the saved rating, and only for that member and dinner`() {
-        val edited = drafts.edit("g", "b", stars.withScore(RatingCategory.Friendliness, 1))
         val saved = mapOf("b" to stars, "c" to noShow)
-        assertEquals(1, edited.form("g", listOf(ben, chloe), saved).getValue("b").friendliness)
+        val edited = drafts.edit("g", "b", stars) { it.withScore(RatingCategory.Friendliness, 1) }
+        assertEquals(stars.copy(friendliness = 1), edited.form("g", listOf(ben, chloe), saved)["b"])
         assertEquals(noShow, edited.form("g", listOf(ben, chloe), saved)["c"])
         assertEquals(stars, edited.form("another", listOf(ben), saved)["b"])
     }
 
     @Test
+    fun `changes add up`() {
+        val edited = drafts
+            .edit("g", "b", null) { it.withScore(RatingCategory.Punctuality, 4) }
+            .edit("g", "b", null) { it.withScore(RatingCategory.Friendliness, 5) }
+            .edit("g", "b", null) { it.withScore(RatingCategory.Reliability, 3) }
+        assertEquals(stars, edited.form("g", listOf(ben), emptyMap())["b"])
+    }
+
+    @Test
     fun `a group update leaves the draft alone`() {
-        val edited = drafts.edit("g", "b", stars)
+        val edited = drafts.set("b", stars)
         val before = edited.form("g", listOf(ben), emptyMap())
         // Someone else's entry appears and Ben's name changes.
         val after = edited.form("g", listOf(TableMember("b", "Benjamin"), chloe), emptyMap())
@@ -233,14 +246,30 @@ class ReviewTest {
     }
 
     @Test
-    fun `saved ratings arriving later don't replace a draft`() {
-        val edited = drafts.edit("g", "b", noShow)
-        assertEquals(noShow, edited.form("g", listOf(ben), mapOf("b" to stars))["b"])
+    fun `saved ratings arriving later fill what you haven't touched, and nothing else`() {
+        val saved = mapOf("b" to stars.copy(notes = "From my other phone"))
+        val edited = drafts.edit("g", "b", null) { it.withScore(RatingCategory.Punctuality, 1) }
+        assertEquals(stars.copy(punctuality = 1, notes = "From my other phone"), edited.form("g", listOf(ben), saved)["b"])
+        assertTrue(drafts.set("b", noShow).form("g", listOf(ben), saved).getValue("b").noShow)
+    }
+
+    @Test
+    fun `stars you've given aren't hidden by a no-show saved elsewhere`() {
+        assertEquals(stars, drafts.set("b", stars).form("g", listOf(ben), mapOf("b" to noShow))["b"])
+        val oneStar = drafts.edit("g", "b", null) { it.withScore(RatingCategory.Punctuality, 4) }
+        assertEquals(MemberDraft(punctuality = 4), oneStar.form("g", listOf(ben), mapOf("b" to noShow))["b"])
+    }
+
+    @Test
+    fun `clearing a saved note stays cleared`() {
+        val saved = stars.copy(notes = "Hi")
+        val edited = drafts.edit("g", "b", saved) { it.copy(notes = "") }
+        assertEquals(stars, edited.form("g", listOf(ben), mapOf("b" to saved))["b"])
     }
 
     @Test
     fun `drafts stay for the same user, and go on sign-out or a change of user`() {
-        val edited = drafts.edit("g", "b", stars)
+        val edited = drafts.set("b", stars)
         assertEquals(edited, edited.forUser("a"))
         assertEquals(ReviewDrafts("b"), edited.forUser("b"))
         assertEquals(ReviewDrafts(null), edited.forUser(null))
@@ -249,10 +278,19 @@ class ReviewTest {
 
     @Test
     fun `a saved change is forgotten, and a later one is kept`() {
-        val edited = drafts.edit("g", "b", stars.copy(notes = " Hi ")).edit("g", "c", stars)
+        val edited = drafts.set("b", stars.copy(notes = " Hi ")).set("c", stars)
         val left = edited.withoutSaved("g", mapOf("b" to stars.copy(notes = "Hi"), "c" to noShow))
-        assertEquals(mapOf("g" to mapOf("c" to stars)), left.edits)
+        assertEquals(setOf("c"), left.edits.getValue("g").keys)
         assertTrue(edited.withoutSaved("g", mapOf("b" to stars.copy(notes = "Hi"), "c" to stars)).edits.isEmpty())
+    }
+
+    @Test
+    fun `a full note takes no more, so its end isn't lost`() {
+        val full = "a".repeat(499) + "z"
+        assertEquals(full, editedNote(full, "x$full"))
+        assertEquals("a".repeat(499), editedNote(full, "a".repeat(499)))
+        assertEquals("x".repeat(500), editedNote("", "x".repeat(600)))
+        assertEquals("ab", editedNote("a", "ab"))
     }
 
     // --- What Submit says ---
@@ -263,6 +301,7 @@ class ReviewTest {
         assertTrue(SubmitState(SubmitPhase.Saved).message!!.startsWith("Thank you"))
         assertNull(SubmitState(SubmitPhase.Saved, editedSince = true).message)
         assertTrue(SubmitState(SubmitPhase.SavedOnPhone).message!!.contains("will sync when you're back online"))
+        assertTrue(SubmitState(SubmitPhase.SavedOnPhone, editedSince = true).message!!.contains("aren't saved yet"))
         assertTrue(SubmitState(SubmitPhase.Failed).message!!.contains("couldn't be saved"))
     }
 }

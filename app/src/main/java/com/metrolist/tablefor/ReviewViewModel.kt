@@ -9,9 +9,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -96,10 +98,7 @@ class ReviewViewModel(
     private suspend fun followDinners(activeUserId: String) = coroutineScope {
         val ratingJobs = mutableMapOf<String, Job>()
         repository.finishedDinners(activeUserId)
-            .catch { e ->
-                android.util.Log.w("ReviewViewModel", "Couldn't load the finished dinners", e)
-                dinnersLoad = DinnersLoad.Failed
-            }
+            .retrying("the finished dinners") { dinnersLoad = DinnersLoad.Failed }
             .collect { finished ->
                 dinners = newestFirst(finished)
                 dinnersLoad = DinnersLoad.Loaded
@@ -115,10 +114,17 @@ class ReviewViewModel(
             }
     }
 
+    /** A listener that fails, say before the rules are deployed, is started again after a while. */
+    private fun <T> Flow<T>.retrying(what: String, onFailure: () -> Unit): Flow<T> = retryWhen { e, _ ->
+        android.util.Log.w("ReviewViewModel", "Couldn't load $what", e)
+        onFailure()
+        delay(RETRY_AFTER_MILLIS)
+        true
+    }
+
     private suspend fun followRatings(groupId: String, activeUserId: String) {
         repository.myRatings(groupId, activeUserId)
-            .catch { e ->
-                android.util.Log.w("ReviewViewModel", "Couldn't load your ratings for group $groupId", e)
+            .retrying("your ratings for group $groupId") {
                 savedRatings = savedRatings + (groupId to SavedRatings.Failed)
             }
             .collect { savedRatings = savedRatings + (groupId to SavedRatings.Loaded(it)) }
@@ -137,7 +143,7 @@ class ReviewViewModel(
         for (id in wanted - reputationJobs.keys) {
             reputationJobs[id] = viewModelScope.launch {
                 repository.reputation(id)
-                    .catch { e -> android.util.Log.w("ReviewViewModel", "Couldn't load the reputation of $id", e) }
+                    .retrying("the reputation of $id") { }
                     .collect { reputation ->
                         reputations = if (reputation == null) reputations - id else reputations + (id to reputation)
                     }
@@ -212,13 +218,14 @@ class ReviewViewModel(
         if (submits[groupId]?.phase == SubmitPhase.Saved) submits = submits - groupId
     }
 
-    fun editRating(groupId: String, memberId: String, draft: MemberDraft) {
+    /** Applies a change to one member's card, as it is now. */
+    fun editRating(groupId: String, memberId: String, change: (MemberDraft) -> MemberDraft) {
         // Only once your saved ratings are in: a change made before that would start from an empty card.
         if (savedRatings[groupId] !is SavedRatings.Loaded) return
         val state = submits[groupId]
         if (state?.phase == SubmitPhase.Saving) return
 
-        drafts = drafts.edit(groupId, memberId, draft.copy(notes = cappedNote(draft.notes)))
+        drafts = drafts.edit(groupId, memberId, savedByMember(groupId)[memberId], change)
         if (state != null) submits = submits + (groupId to state.copy(editedSince = true))
     }
 
@@ -262,7 +269,8 @@ class ReviewViewModel(
 
             val saved = soon ?: write.await()
             show(if (saved) SubmitPhase.Saved else SubmitPhase.Failed)
-            if (saved && session == startedIn) {
+            // Not for an older Submit: what's on the phone by now is the newer one, which can still be refused.
+            if (saved && session == startedIn && latestSubmits[groupId] == submitId) {
                 drafts = drafts.withoutSaved(groupId, savedByMember(groupId))
             }
         }
@@ -271,6 +279,8 @@ class ReviewViewModel(
     companion object {
         /** How long Submit waits for the server before saying the ratings are on this phone. */
         const val SAVED_ON_PHONE_AFTER_MILLIS = 3_000L
+
+        const val RETRY_AFTER_MILLIS = 30_000L
 
         const val FINISH_FAILED =
             "Couldn't mark this dinner as finished, so your group hasn't changed. Check your connection and try again."

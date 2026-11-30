@@ -449,6 +449,7 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
       await assertSucceeds(setDoc(doc(as('a'), at), message));
       await assertSucceeds(getDoc(doc(as('b'), at)));
       await assertFails(getDoc(doc(as('x'), at)));
+      await assertFails(setDoc(doc(as('x'), 'dinner_groups/g/messages/n'), { ...message, senderId: 'x' }));
       await assertFails(updateDoc(doc(as('b'), at), { read: true }));
     });
 

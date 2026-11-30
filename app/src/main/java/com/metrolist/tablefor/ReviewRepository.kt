@@ -2,11 +2,14 @@ package com.metrolist.tablefor
 
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -55,13 +58,29 @@ class FirestoreReviewRepository(
     override suspend fun finishDinner(groupId: String, userId: String): FinishOutcome {
         val db = requireFirestore(userId)
         val groupRef = db.collection("dinner_groups").document(groupId)
-        return db.runTransaction<FinishOutcome> { transaction ->
-            val group = transaction.get(groupRef)
-            val outcome = finishOutcome(
-                status = group.get("status") as? String,
-                memberIds = stringList(group.get("memberIds")),
-                userId = userId
-            )
+        return try {
+            finishInTransaction(db, groupRef, userId)
+        } catch (e: FirebaseFirestoreException) {
+            // If another member finished it between the read and the write, the rules refuse this one.
+            if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+            val now = outcomeOf(groupRef.get(Source.SERVER).await(), userId)
+            if (now == FinishOutcome.Finished) throw e else now
+        }
+    }
+
+    private fun outcomeOf(group: DocumentSnapshot, userId: String): FinishOutcome = finishOutcome(
+        status = group.get("status") as? String,
+        memberIds = stringList(group.get("memberIds")),
+        userId = userId
+    )
+
+    private suspend fun finishInTransaction(
+        db: FirebaseFirestore,
+        groupRef: DocumentReference,
+        userId: String
+    ): FinishOutcome =
+        db.runTransaction<FinishOutcome> { transaction ->
+            val outcome = outcomeOf(transaction.get(groupRef), userId)
             if (outcome == FinishOutcome.Finished) {
                 transaction.update(
                     groupRef,
@@ -74,7 +93,6 @@ class FirestoreReviewRepository(
             }
             outcome
         }.await()
-    }
 
     override fun finishedDinners(userId: String): Flow<List<FinishedDinner>> {
         // The same query as the Match tab's, with the status checked here, so it needs no new index.

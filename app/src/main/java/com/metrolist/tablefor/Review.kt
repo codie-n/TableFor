@@ -148,6 +148,10 @@ fun ratingDocuments(
     }
 }
 
+/** The note after typing or pasting: capped, and once it's full nothing more goes in, so its end isn't lost. */
+fun editedNote(current: String, new: String): String =
+    if (current.length >= MAX_NOTE_LENGTH && new.length > current.length) current else cappedNote(new)
+
 fun cappedNote(note: String): String = wholeCharacters(note, MAX_NOTE_LENGTH)
 
 /** The first [max] chars, without cutting a character (such as an emoji) in half. */
@@ -159,28 +163,62 @@ private fun wholeCharacters(text: String, max: Int): String {
 
 // --- Drafts ---
 
+/** Your changes to one card: what it looks like now, and the saved rating it started from. */
+data class MemberEdit(val base: MemberDraft, val draft: MemberDraft) {
+    /** The card over what's saved now: what you changed is yours, and the rest follows the saved rating. */
+    fun over(saved: MemberDraft?): MemberDraft {
+        val now = saved ?: return draft
+        fun <T> pick(field: (MemberDraft) -> T): T =
+            if (field(draft) != field(base)) field(draft) else field(now)
+        // Giving stars says they showed up, so it isn't undone by a no-show saved elsewhere.
+        val scored = RatingCategory.entries.any { draft.score(it) != base.score(it) }
+        return MemberDraft(
+            punctuality = pick { it.punctuality },
+            friendliness = pick { it.friendliness },
+            reliability = pick { it.reliability },
+            noShow = if (scored) draft.noShow else pick { it.noShow },
+            notes = pick { it.notes }
+        )
+    }
+}
+
 /**
- * What you've typed and not yet saved, per dinner and member. It holds only your own changes, laid over
- * the saved ratings, so nothing that happens to the group or the saved ratings touches it.
+ * What you've changed and not yet saved, per dinner and member. It's laid over the saved ratings, so nothing
+ * that happens to the group or the saved ratings undoes it.
  */
 data class ReviewDrafts(
     val userId: String? = null,
-    val edits: Map<String, Map<String, MemberDraft>> = emptyMap()
+    val edits: Map<String, Map<String, MemberEdit>> = emptyMap()
 ) {
     /** The drafts for this user: these, or none if they're someone else's. */
     fun forUser(newUserId: String?): ReviewDrafts =
         if (newUserId != null && newUserId == userId) this else ReviewDrafts(newUserId)
 
-    /** What the form shows for each member: your change, else what you saved, else an empty card. */
+    /** What the form shows for each member: your changes, over what you saved or an empty card. */
     fun form(groupId: String, members: List<TableMember>, saved: Map<String, MemberDraft>): Map<String, MemberDraft> =
-        members.associate { it.id to (edits[groupId]?.get(it.id) ?: saved[it.id] ?: MemberDraft()) }
+        members.associate { it.id to card(groupId, it.id, saved[it.id]) }
 
-    fun edit(groupId: String, memberId: String, draft: MemberDraft): ReviewDrafts =
-        copy(edits = edits + (groupId to (edits[groupId].orEmpty() + (memberId to draft))))
+    private fun card(groupId: String, memberId: String, saved: MemberDraft?): MemberDraft =
+        edits[groupId]?.get(memberId)?.over(saved) ?: saved ?: MemberDraft()
+
+    /** Applies a change to a card, as the form shows it now. */
+    fun edit(
+        groupId: String,
+        memberId: String,
+        saved: MemberDraft?,
+        change: (MemberDraft) -> MemberDraft
+    ): ReviewDrafts {
+        val ofDinner = edits[groupId].orEmpty()
+        val base = ofDinner[memberId]?.base ?: saved ?: MemberDraft()
+        val edit = MemberEdit(base, change(card(groupId, memberId, saved)))
+        return copy(edits = edits + (groupId to (ofDinner + (memberId to edit))))
+    }
 
     /** Forgets the changes that are now saved. */
     fun withoutSaved(groupId: String, saved: Map<String, MemberDraft>): ReviewDrafts {
-        val left = edits[groupId].orEmpty().filter { (memberId, draft) -> draft.asSaved() != saved[memberId] }
+        val left = edits[groupId].orEmpty().filter { (memberId, edit) ->
+            edit.over(saved[memberId]).asSaved() != saved[memberId]
+        }
         return copy(edits = if (left.isEmpty()) edits - groupId else edits + (groupId to left))
     }
 }
@@ -195,8 +233,12 @@ data class SubmitState(val phase: SubmitPhase, val editedSince: Boolean = false)
         get() = when (phase) {
             SubmitPhase.Saving -> "Saving…"
             SubmitPhase.Saved -> if (editedSince) null else "Thank you! Your ratings are saved."
-            SubmitPhase.SavedOnPhone ->
+            SubmitPhase.SavedOnPhone -> if (editedSince) {
+                "The ratings you submitted are saved on this phone and will sync when you're back online. " +
+                    "Your changes since then aren't saved yet."
+            } else {
                 "Your ratings are saved on this phone and will sync when you're back online."
+            }
             SubmitPhase.Failed -> "Your ratings couldn't be saved. They're still here, so you can try again."
         }
 }

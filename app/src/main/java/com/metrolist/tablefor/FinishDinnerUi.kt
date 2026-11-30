@@ -111,16 +111,14 @@ fun FinishDinnerEffect(
     }
 }
 
-/** Leaves the chat when its group goes: a finished group's chat can't be reached. */
+/** Leaves the chat once its dinner is finished: a finished group's chat can't be reached. */
 @Composable
-fun LeaveChatWhenGroupEnds(hasGroup: Boolean, onExit: () -> Unit) {
-    var hadGroup by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(hasGroup) {
-        if (hasGroup) {
-            hadGroup = true
-        } else if (hadGroup) {
-            onExit()
-        }
+fun LeaveChatWhenFinished(currentGroupId: String?, finishedDinners: List<FinishedDinner>, onExit: () -> Unit) {
+    // Kept when the group goes, and not mistaken for one that's still loading.
+    var chatGroupId by rememberSaveable { mutableStateOf(currentGroupId) }
+    LaunchedEffect(currentGroupId, finishedDinners) {
+        if (currentGroupId != null) chatGroupId = currentGroupId
+        if (finishedDinners.any { it.groupId == chatGroupId }) onExit()
     }
 }
 

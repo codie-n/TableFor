@@ -86,7 +86,7 @@ fun ReviewScreen(viewModel: ReviewViewModel) {
         saved = viewModel.savedRatingsOf(openId),
         form = viewModel.formOf(dinner),
         submitState = viewModel.submitStateOf(openId),
-        onEdit = { memberId, draft -> viewModel.editRating(openId, memberId, draft) },
+        onEdit = { memberId, change -> viewModel.editRating(openId, memberId, change) },
         onSubmit = { viewModel.submitRatings(openId) },
         onBack = viewModel::closeDinner
     )
@@ -96,10 +96,7 @@ fun ReviewScreen(viewModel: ReviewViewModel) {
 @Composable
 fun RateTabIcon(item: NavigationItem, showDot: Boolean) {
     BadgedBox(badge = { if (showDot) Badge() }) {
-        Icon(
-            item.icon,
-            contentDescription = if (showDot) "${item.title}, a dinner to rate" else item.title
-        )
+        Icon(item.icon, contentDescription = item.title)
     }
 }
 
@@ -200,7 +197,7 @@ private fun DinnerForm(
     saved: SavedRatings?,
     form: Map<String, MemberDraft>,
     submitState: SubmitState?,
-    onEdit: (memberId: String, draft: MemberDraft) -> Unit,
+    onEdit: (memberId: String, change: (MemberDraft) -> MemberDraft) -> Unit,
     onSubmit: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -272,7 +269,7 @@ private fun MemberCard(
     member: TableMember,
     draft: MemberDraft,
     enabled: Boolean,
-    onEdit: (MemberDraft) -> Unit
+    onEdit: (change: (MemberDraft) -> MemberDraft) -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -304,7 +301,7 @@ private fun MemberCard(
                         category = category,
                         score = draft.score(category),
                         enabled = enabled,
-                        onScore = { onEdit(draft.withScore(category, it)) }
+                        onScore = { score -> onEdit { it.withScore(category, score) } }
                     )
                 }
             }
@@ -316,7 +313,7 @@ private fun MemberCard(
                         value = draft.noShow,
                         enabled = enabled,
                         role = Role.Switch,
-                        onValueChange = { onEdit(draft.copy(noShow = it)) }
+                        onValueChange = { noShow -> onEdit { it.copy(noShow = noShow) } }
                     )
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -328,7 +325,7 @@ private fun MemberCard(
 
             OutlinedTextField(
                 value = draft.notes,
-                onValueChange = { onEdit(draft.copy(notes = it)) },
+                onValueChange = { note -> onEdit { it.copy(notes = editedNote(it.notes, note)) } },
                 enabled = enabled,
                 label = { Text("Private note (optional)") },
                 supportingText = { Text("Other members can't see this. ${draft.notes.length}/$MAX_NOTE_LENGTH") },

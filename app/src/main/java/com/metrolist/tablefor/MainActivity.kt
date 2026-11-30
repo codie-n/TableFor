@@ -204,7 +204,7 @@ fun MainAppScaffold(
                         navController.navigate(Screen.Match)
                     }
                 }
-                LeaveChatWhenGroupEnds(hasGroup = viewModel.dinnerGroup != null) {
+                LeaveChatWhenFinished(viewModel.dinnerGroup?.groupId, reviewViewModel.dinners) {
                     // Not while another tab is already on its way in.
                     if (navController.currentDestination?.route?.contains("Chat") == true) exitChat()
                 }
