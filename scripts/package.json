@@ -1,0 +1,16 @@
+{
+  "name": "tablefor-scripts",
+  "private": true,
+  "description": "Admin scripts for TableFor, and the tests of the security rules.",
+  "scripts": {
+    "test": "node --test",
+    "test:rules": "npx firebase-tools emulators:exec --project demo-tablefor --only firestore \"node --test rules.test.js\""
+  },
+  "dependencies": {
+    "firebase-admin": "^13.10.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  }
+}
