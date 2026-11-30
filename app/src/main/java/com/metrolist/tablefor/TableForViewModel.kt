@@ -62,6 +62,15 @@ class TableForViewModel @JvmOverloads constructor(
         initRatings()
         observeAuthState()
         ensureAuthOnStartup()
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+
+                if (isLoggedIn) {
+                    refreshAvailabilityGrid()
+                }
+            }
+        }
     }
 
     private fun ensureAuthOnStartup() {
@@ -256,23 +265,41 @@ class TableForViewModel @JvmOverloads constructor(
                 }
         }
 
+
         availabilityJob = viewModelScope.launch {
             repo.getAvailability(activeUserId)
-                .catch { /* Fallback to local schedule */ }
+                .catch { e ->
+                    android.util.Log.e(
+                        "TableForViewModel",
+                        "Error loading availability",
+                        e
+                    )
+                }
                 .collect { remoteCells ->
+
+                    if (currentUserId != activeUserId) {
+                        return@collect
+                    }
+
                     val now = System.currentTimeMillis()
+
                     if (now - lastLocalScheduleChangeTime > 2000L) {
-                        if (remoteCells.isNotEmpty()) {
-                            availabilityGrid = remoteCells
-                        } else {
-                            if (availabilityGrid.isEmpty()) {
-                                generateUpcomingWeekGrid()
-                            }
-                            repo.saveAvailability(userId = activeUserId, cells = availabilityGrid)
+
+                        val updatedGrid =
+                            buildUpcomingWeekGrid(remoteCells)
+
+                        availabilityGrid = updatedGrid
+
+                        if (updatedGrid != remoteCells) {
+                            repo.saveAvailability(
+                                userId = activeUserId,
+                                cells = updatedGrid
+                            )
                         }
                     }
                 }
         }
+
 
         groupJob = viewModelScope.launch {
             repo.getUserGroupForUser(activeUserId)
@@ -338,21 +365,62 @@ class TableForViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun generateUpcomingWeekGrid() {
-        val timeSlots = listOf("5:00 PM", "5:30 PM", "6:00 PM", "6:30 PM", "7:00 PM", "7:30 PM", "8:00 PM", "8:30 PM", "9:00 PM", "9:30 PM", "10:00 PM")
+
+
+    private fun buildUpcomingWeekGrid(
+        existingCells: List<AvailabilityCell> = emptyList()
+    ): List<AvailabilityCell> {
+        val timeSlots = listOf(
+            "5:00 PM",
+            "5:30 PM",
+            "6:00 PM",
+            "6:30 PM",
+            "7:00 PM",
+            "7:30 PM",
+            "8:00 PM",
+            "8:30 PM",
+            "9:00 PM",
+            "9:30 PM",
+            "10:00 PM"
+        )
+
         val calendar = Calendar.getInstance()
-        val dateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-        
+        val dateFormat = SimpleDateFormat(
+            "EEE, MMM d",
+            Locale.getDefault()
+        )
+
+        val existingAvailability = existingCells.associateBy {
+            it.dayLabel to it.timeSlot
+        }
+
         val cells = mutableListOf<AvailabilityCell>()
+
         for (dayIdx in 0..6) {
             val dayLabel = dateFormat.format(calendar.time)
+
             for (timeSlot in timeSlots) {
-                val isAvail = false
-                cells.add(AvailabilityCell(dayIndex = dayIdx, dayLabel = dayLabel, timeSlot = timeSlot, isAvailable = isAvail))
+                val existingCell =
+                    existingAvailability[dayLabel to timeSlot]
+
+                cells.add(
+                    AvailabilityCell(
+                        dayIndex = dayIdx,
+                        dayLabel = dayLabel,
+                        timeSlot = timeSlot,
+                        isAvailable = existingCell?.isAvailable ?: false
+                    )
+                )
             }
+
             calendar.add(Calendar.DAY_OF_YEAR, 1)
         }
-        availabilityGrid = cells
+
+        return cells
+    }
+
+    private fun generateUpcomingWeekGrid() {
+        availabilityGrid = buildUpcomingWeekGrid()
     }
 
     private fun initRatings() {
@@ -511,6 +579,8 @@ class TableForViewModel @JvmOverloads constructor(
                 currentUserId = activeUserId
                 profile = profile.copy(id = activeUserId)
 
+                refreshAvailabilityGrid()
+
                 val availableSlots = availabilityGrid.filter {
                     it.isAvailable
                 }
@@ -659,5 +729,9 @@ class TableForViewModel @JvmOverloads constructor(
         lastLocalScheduleChangeTime = 0L
 
         generateUpcomingWeekGrid()
+    }
+
+    fun refreshAvailabilityGrid() {
+        availabilityGrid = buildUpcomingWeekGrid(availabilityGrid)
     }
 }
