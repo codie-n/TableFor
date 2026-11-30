@@ -5,7 +5,9 @@
 const CATEGORIES = ['punctuality', 'friendliness', 'reliability'];
 
 const isScore = (value) => Number.isInteger(value) && value >= 1 && value <= 5;
-const isId = (value) => typeof value === 'string' && value !== '';
+/** A user ID a reputation document can have. Firestore refuses the others, and with them their whole batch. */
+const isId = (value) => typeof value === 'string' && value !== '' && Buffer.byteLength(value) <= 128
+  && !value.includes('/') && value !== '.' && value !== '..' && !/^__.*__$/s.test(value);
 const average = (sum, count) => (count === 0 ? null : sum / count);
 
 /**

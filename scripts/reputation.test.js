@@ -66,6 +66,12 @@ describe('ignored', () => {
     ignored([{ ...rating('h', 'a', 'b'), groupId: 'g' }], [g, finished('h', 'a', 'b')]);
   });
 
+  test("people whose ID can't be a document ID, which would stop the script", () => {
+    for (const id of ['__evil__', '____', '.', '..', 'a/b', 'x'.repeat(129)]) {
+      ignored([rating('g', 'a', id), noShow('g', 'a', id)], [finished('g', 'a', id)]);
+    }
+  });
+
   test('missing or empty people, and no fields at all', () => {
     ignored([rating('g', '', 'b'), rating('g', 'a', '')], [finished('g', 'a', 'b', '')]);
     ignored([{ id: 'g_undefined_undefined', groupId: 'g', data: { groupId: 'g', noShow: true } }]);
