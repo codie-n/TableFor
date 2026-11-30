@@ -101,9 +101,10 @@ data class FirestoreDinnerGroup(
     @get:PropertyName("neighborhood") @field:PropertyName("neighborhood") val neighborhood: String = "",
     @get:PropertyName("address") @field:PropertyName("address") val address: String = "",
     @get:PropertyName("timeString") @field:PropertyName("timeString") val timeString: String = "",
-    @get:PropertyName("status") @field:PropertyName("status") val status: String = "SCHEDULED", // SCHEDULED, COMPLETED, CANCELLED
+    @get:PropertyName("status") @field:PropertyName("status") val status: String = "OPEN", // OPEN, FULL, SCHEDULED, COMPLETED, CANCELLED
     @get:PropertyName("memberIds") @field:PropertyName("memberIds") val memberIds: List<String> = emptyList(),
     @get:PropertyName("members") @field:PropertyName("members") val members: List<FirestoreGroupMember> = emptyList(),
+    @get:PropertyName("sharedAvailability") @field:PropertyName("sharedAvailability") val sharedAvailability: List<FirestoreAvailabilityCell> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun toDinnerGroup(): DinnerGroup {
@@ -114,7 +115,11 @@ data class FirestoreDinnerGroup(
             neighborhood = neighborhood,
             address = address,
             timeString = timeString,
-            members = members.map { it.toGroupMember() }
+            members = members.map { it.toGroupMember() },
+            status = status,
+            sharedAvailability = sharedAvailability.map {
+                it.toAvailabilityCell()
+            }
         )
     }
 
@@ -128,7 +133,11 @@ data class FirestoreDinnerGroup(
                 address = group.address,
                 timeString = group.timeString,
                 memberIds = group.members.map { it.id },
-                members = group.members.map { FirestoreGroupMember.fromGroupMember(it) }
+                members = group.members.map { FirestoreGroupMember.fromGroupMember(it) },
+                status = group.status,
+                sharedAvailability = group.sharedAvailability.map {
+                    FirestoreAvailabilityCell.fromAvailabilityCell(it)
+                }
             )
         }
     }

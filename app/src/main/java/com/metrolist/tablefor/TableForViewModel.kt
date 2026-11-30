@@ -45,13 +45,7 @@ class TableForViewModel @JvmOverloads constructor(
     var matchingMessage by mutableStateOf<String?>(null)
         private set
 
-    var chatMessages by mutableStateOf<List<ChatMessage>>(
-        listOf(
-            ChatMessage("1", "Sarah Jenkins", "Hey everyone! Excited for dinner on Friday at Tanaka's", "6:45 PM", false),
-            ChatMessage("2", "Marcus Vance", "Me too! Are we all good with meeting in front of the place?", "6:50 PM", false),
-            ChatMessage("3", "Alex Chen", "Sounds great! See you all there.", "6:52 PM", true)
-        )
-    )
+    var chatMessages by mutableStateOf<List<ChatMessage>>(emptyList())
         private set
 
     var memberRatings by mutableStateOf<List<MemberRating>>(emptyList())
@@ -88,19 +82,25 @@ class TableForViewModel @JvmOverloads constructor(
 
     private fun observeAuthState() {
         val repo = firebaseRepository ?: return
+
         viewModelScope.launch {
             repo.getAuthState().collect { user ->
                 if (user != null) {
+
+                    if (currentUserId != user.uid) {
+                        resetUserState()
+                    }
+
                     currentUserId = user.uid
                     profile = profile.copy(id = user.uid)
                     isLoggedIn = true
+
                     listenToFirebaseData()
-                } else if (repo.currentUser != null) {
-                    val uid = repo.currentUser!!.uid
-                    currentUserId = uid
-                    profile = profile.copy(id = uid)
-                    isLoggedIn = true
-                    listenToFirebaseData()
+
+                } else {
+                    resetUserState()
+                    currentUserId = ""
+                    isLoggedIn = false
                 }
             }
         }
@@ -175,18 +175,13 @@ class TableForViewModel @JvmOverloads constructor(
     }
 
     fun signOut() {
-        profileJob?.cancel()
-        availabilityJob?.cancel()
-        groupJob?.cancel()
-        chatJob?.cancel()
+        resetUserState()
 
         firebaseRepository?.signOut()
+
         isLoggedIn = false
         currentUserId = ""
-        profile = UserProfile()
         authError = null
-        lastLocalScheduleChangeTime = 0L
-        generateUpcomingWeekGrid()
     }
 
     fun clearAuthError() {
@@ -281,13 +276,33 @@ class TableForViewModel @JvmOverloads constructor(
 
         groupJob = viewModelScope.launch {
             repo.getUserGroupForUser(activeUserId)
-                .catch { /* Fallback */ }
+                .catch { e ->
+                    android.util.Log.e(
+                        "TableForViewModel",
+                        "Error loading user group",
+                        e
+                    )
+                }
                 .collect { remoteGroup ->
-                    if (remoteGroup != null) {
+                    if (currentUserId != activeUserId) {
+                        return@collect
+                    }
+
+                    if (remoteGroup != null &&
+                        remoteGroup.members.any { it.id == activeUserId } &&
+                        remoteGroup.status in listOf("OPEN", "FULL", "SCHEDULED")
+                    ) {
                         dinnerGroup = remoteGroup
                         listenToGroupUpdates(remoteGroup.groupId)
                         listenToChatMessages(remoteGroup.groupId)
                         initRatings()
+                    } else {
+                        groupUpdatesJob?.cancel()
+                        chatJob?.cancel()
+
+                        dinnerGroup = null
+                        chatMessages = emptyList()
+                        memberRatings = emptyList()
                     }
                 }
         }
@@ -318,9 +333,7 @@ class TableForViewModel @JvmOverloads constructor(
             repo.getChatMessages(groupId, activeUserId)
                 .catch { /* Fallback */ }
                 .collect { remoteMessages ->
-                    if (remoteMessages.isNotEmpty()) {
-                        chatMessages = remoteMessages
-                    }
+                    chatMessages = remoteMessages
                 }
         }
     }
@@ -334,7 +347,7 @@ class TableForViewModel @JvmOverloads constructor(
         for (dayIdx in 0..6) {
             val dayLabel = dateFormat.format(calendar.time)
             for (timeSlot in timeSlots) {
-                val isAvail = (dayIdx == 3 || dayIdx == 4) && (timeSlot == "7:00 PM" || timeSlot == "8:00 PM")
+                val isAvail = false
                 cells.add(AvailabilityCell(dayIndex = dayIdx, dayLabel = dayLabel, timeSlot = timeSlot, isAvailable = isAvail))
             }
             calendar.add(Calendar.DAY_OF_YEAR, 1)
@@ -477,74 +490,106 @@ class TableForViewModel @JvmOverloads constructor(
         }
     }
 
+
     fun startMatching() {
         val repo = firebaseRepository ?: return
+
+        if (isMatching) return
+
         isMatching = true
-        matchingMessage = "Joining dinner group..."
+        matchingMessage = "Finding a dinner group..."
 
         viewModelScope.launch {
             try {
                 val activeUserId = repo.ensureAuthenticatedUserId()
+
+                check(repo.currentUserId == activeUserId &&
+                        activeUserId.isNotBlank()) {
+                    "Authentication failed."
+                }
+
                 currentUserId = activeUserId
                 profile = profile.copy(id = activeUserId)
+
+                val availableSlots = availabilityGrid.filter {
+                    it.isAvailable
+                }
+
+                require(availableSlots.isNotEmpty()) {
+                    "Please select at least one available time slot."
+                }
 
                 repo.saveUserProfile(profile)
                 repo.saveAvailability(activeUserId, availabilityGrid)
 
                 val userMember = GroupMember(
                     id = activeUserId,
-                    name = profile.name.ifEmpty { "Alex Chen" },
-                    role = "You",
+                    name = profile.name.ifEmpty { "TableFor Member" },
+                    role = "Member",
                     rating = profile.trustRating,
-                    diet = profile.diets.joinToString(", ").ifEmpty { "None" }
+                    diet = profile.diets.joinToString(", ")
+                        .ifEmpty { "None" }
                 )
 
-                val existingGroups = try { repo.getAllDinnerGroups() } catch (_: Exception) { emptyList() }
-                val targetGroup = existingGroups.find { g -> g.groupId == "group_101" } 
-                    ?: existingGroups.firstOrNull() 
-                    ?: DinnerGroup(
-                        groupId = "group_101",
-                        restaurantName = "Trattoria Bella",
-                        cuisine = "Italian",
-                        neighborhood = "Downtown",
-                        address = "142 5th Ave, New York, NY 10011",
-                        timeString = "Thursday, 7:00 PM",
-                        members = listOf(
-                            GroupMember("2", "Sarah Jenkins", "Student @ NYU", 4.9f, "None"),
-                            GroupMember("3", "Marcus Vance", "Software Engineer", 4.7f, "Vegan"),
-                            GroupMember("4", "Elena Rostova", "Designer", 5.0f, "Gluten-Free")
-                        )
-                    )
+                // Check whether the user already belongs to a group
+                var matchedGroup = repo.findExistingGroup(activeUserId)
 
-                var updatedMembers = (targetGroup.members.filter { it.id != activeUserId } + userMember).distinctBy { it.id }.take(6)
-                if (updatedMembers.size < 3) {
-                    val candidatePool = listOf(
-                        GroupMember("cand_2", "Sarah Jenkins", "Student @ UHM", 4.9f, "None"),
-                        GroupMember("cand_3", "Marcus Vance", "Software Engineer", 4.7f, "Vegan"),
-                        GroupMember("cand_4", "Elena Rostova", "Designer", 5.0f, "Gluten-Free")
-                    )
-                    for (cand in candidatePool) {
-                        if (updatedMembers.none { it.id == cand.id } && updatedMembers.size < 3) {
-                            updatedMembers = updatedMembers + cand
+                if (matchedGroup == null) {
+
+                    // Retrieve open groups, prioritizing larger groups
+                    val openGroups = repo.getOpenGroups()
+                        .sortedByDescending { it.members.size }
+
+                    // Attempt to join a compatible group
+                    for (group in openGroups) {
+                        val joinedGroup = repo.joinDinnerGroup(
+                            groupId = group.groupId,
+                            member = userMember,
+                            availability = availableSlots
+                        )
+
+                        if (joinedGroup != null) {
+                            matchedGroup = joinedGroup
+                            break
                         }
                     }
                 }
 
-                val finalGroup = targetGroup.copy(members = updatedMembers)
-                repo.saveDinnerGroup(finalGroup)
+                // Create a group if no compatible group was found
+                val finalGroup = matchedGroup
+                    ?: repo.createDinnerGroup(
+                        member = userMember,
+                        availability = availableSlots
+                    )
+
+                chatMessages = emptyList()
                 dinnerGroup = finalGroup
+
                 listenToGroupUpdates(finalGroup.groupId)
                 listenToChatMessages(finalGroup.groupId)
+
                 initRatings()
+
                 matchingMessage = null
+
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("TableForViewModel", "Error joining group_101", e)
-                matchingMessage = "Matching failed: ${e.localizedMessage ?: e.message ?: "Unknown error"}"
+                android.util.Log.e(
+                    "TableForViewModel",
+                    "Error matching dinner group",
+                    e
+                )
+
+                matchingMessage =
+                    "Matching failed: ${e.localizedMessage ?: "Unknown error"}"
+
             } finally {
                 isMatching = false
             }
         }
     }
+
 
     fun leaveGroup() {
         val repo = firebaseRepository ?: return
@@ -561,5 +606,25 @@ class TableForViewModel @JvmOverloads constructor(
                 chatMessages = emptyList()
             }
         }
+    }
+
+    private fun resetUserState() {
+        profileJob?.cancel()
+        availabilityJob?.cancel()
+        groupJob?.cancel()
+        chatJob?.cancel()
+        groupUpdatesJob?.cancel()
+
+        dinnerGroup = null
+        chatMessages = emptyList()
+        memberRatings = emptyList()
+
+        isMatching = false
+        matchingMessage = null
+
+        profile = UserProfile()
+        lastLocalScheduleChangeTime = 0L
+
+        generateUpcomingWeekGrid()
     }
 }

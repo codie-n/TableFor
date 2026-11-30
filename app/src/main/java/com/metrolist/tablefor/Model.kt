@@ -10,7 +10,7 @@ data class UserProfile(
     val location: String = "",
     val diets: List<String> = emptyList(),
     val cuisinePreferences: List<String> = emptyList(),
-    val budget: String = "$$ (Moderate)",
+    val budget: String = "",
     val trustRating: Float = 5.0f,
     val totalRatings: Int = 0
 )
@@ -25,18 +25,15 @@ data class AvailabilityCell(
 
 @Serializable
 data class DinnerGroup(
-    val groupId: String = "group_101",
-    val restaurantName: String = "Tanaka Ramen & Izakaya",
-    val cuisine: String = "Japanese",
-    val neighborhood: String = "Ala Moana",
-    val address: String = "1450 Ala Moana Blvd #2054, Honolulu, HI 96814",
-    val timeString: String = "Friday, 7:00 PM",
-    val members: List<GroupMember> = listOf(
-        GroupMember("1", "Alex Chen", "You", 4.8f, "Vegan"),
-        GroupMember("2", "Sarah Jenkins", "Student @ UHM", 4.9f, "None"),
-        GroupMember("3", "Marcus Vance", "Software Engineer", 4.7f, "Vegan"),
-        GroupMember("4", "Elena Rostova", "Designer", 5.0f, "None")
-    )
+    val groupId: String = "",
+    val restaurantName: String = "To be decided",
+    val cuisine: String = "",
+    val neighborhood: String = "",
+    val address: String = "",
+    val timeString: String = "To be decided",
+    val members: List<GroupMember> = emptyList(),
+    val status: String = "OPEN",
+    val sharedAvailability: List<AvailabilityCell> = emptyList()
 )
 
 @Serializable
