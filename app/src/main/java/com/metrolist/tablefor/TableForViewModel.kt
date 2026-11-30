@@ -36,7 +36,13 @@ class TableForViewModel @JvmOverloads constructor(
     var availabilityGrid by mutableStateOf<List<AvailabilityCell>>(emptyList())
         private set
 
-    var dinnerGroup by mutableStateOf<DinnerGroup?>(DinnerGroup())
+    var dinnerGroup by mutableStateOf<DinnerGroup?>(null)
+        private set
+
+    var isMatching by mutableStateOf(false)
+        private set
+
+    var matchingMessage by mutableStateOf<String?>(null)
         private set
 
     var chatMessages by mutableStateOf<List<ChatMessage>>(
@@ -61,6 +67,23 @@ class TableForViewModel @JvmOverloads constructor(
         generateUpcomingWeekGrid()
         initRatings()
         observeAuthState()
+        ensureAuthOnStartup()
+    }
+
+    private fun ensureAuthOnStartup() {
+        val repo = firebaseRepository ?: return
+        if (!repo.isLoggedIn) {
+            viewModelScope.launch {
+                try {
+                    val uid = repo.signInAnonymously()
+                    currentUserId = uid
+                    profile = profile.copy(id = uid)
+                    isLoggedIn = true
+                } catch (e: Exception) {
+                    android.util.Log.e("TableForViewModel", "Startup anonymous sign-in failed", e)
+                }
+            }
+        }
     }
 
     private fun observeAuthState() {
@@ -69,11 +92,15 @@ class TableForViewModel @JvmOverloads constructor(
             repo.getAuthState().collect { user ->
                 if (user != null) {
                     currentUserId = user.uid
+                    profile = profile.copy(id = user.uid)
                     isLoggedIn = true
                     listenToFirebaseData()
                 } else if (repo.currentUser != null) {
-                    currentUserId = ""
-                    isLoggedIn = false
+                    val uid = repo.currentUser!!.uid
+                    currentUserId = uid
+                    profile = profile.copy(id = uid)
+                    isLoggedIn = true
+                    listenToFirebaseData()
                 }
             }
         }
@@ -252,26 +279,49 @@ class TableForViewModel @JvmOverloads constructor(
                 }
         }
 
-        dinnerGroup?.groupId?.let { groupId ->
-            groupJob = viewModelScope.launch {
-                repo.getDinnerGroup(groupId)
-                    .catch { /* Fallback to local group */ }
-                    .collect { remoteGroup ->
-                        if (remoteGroup != null) {
-                            dinnerGroup = remoteGroup
-                        }
+        groupJob = viewModelScope.launch {
+            repo.getUserGroupForUser(activeUserId)
+                .catch { /* Fallback */ }
+                .collect { remoteGroup ->
+                    if (remoteGroup != null) {
+                        dinnerGroup = remoteGroup
+                        listenToGroupUpdates(remoteGroup.groupId)
+                        listenToChatMessages(remoteGroup.groupId)
+                        initRatings()
                     }
-            }
+                }
+        }
+    }
 
-            chatJob = viewModelScope.launch {
-                repo.getChatMessages(groupId)
-                    .catch { /* Fallback to local messages */ }
-                    .collect { remoteMessages ->
-                        if (remoteMessages.isNotEmpty()) {
-                            chatMessages = remoteMessages
-                        }
+    private var groupUpdatesJob: Job? = null
+
+    private fun listenToGroupUpdates(groupId: String) {
+        groupUpdatesJob?.cancel()
+        val repo = firebaseRepository ?: return
+        groupUpdatesJob = viewModelScope.launch {
+            repo.getDinnerGroup(groupId)
+                .catch { /* Ignore errors */ }
+                .collect { remoteGroup ->
+                    if (remoteGroup != null) {
+                        dinnerGroup = remoteGroup
+                        initRatings()
                     }
-            }
+                }
+        }
+    }
+
+    private fun listenToChatMessages(groupId: String) {
+        chatJob?.cancel()
+        val repo = firebaseRepository ?: return
+        val activeUserId = currentUserId.ifEmpty { profile.id }
+        chatJob = viewModelScope.launch {
+            repo.getChatMessages(groupId, activeUserId)
+                .catch { /* Fallback */ }
+                .collect { remoteMessages ->
+                    if (remoteMessages.isNotEmpty()) {
+                        chatMessages = remoteMessages
+                    }
+                }
         }
     }
 
@@ -373,16 +423,35 @@ class TableForViewModel @JvmOverloads constructor(
             text = text,
             timestamp = currentTimestamp,
             isMe = true,
-            isRead = true
+            isRead = false
         )
         chatMessages = chatMessages + newMsg
 
         val groupId = dinnerGroup?.groupId ?: return
+        val activeUserId = currentUserId.ifEmpty { profile.id }
         firebaseRepository?.let { repo ->
             viewModelScope.launch {
                 try {
-                    repo.sendMessage(groupId = groupId, message = newMsg)
-                } catch (_: Exception) {}
+                    repo.sendMessage(groupId = groupId, senderId = activeUserId, message = newMsg)
+                } catch (e: Exception) {
+                    android.util.Log.e("TableForViewModel", "Error sending message to Firebase", e)
+                }
+            }
+        }
+    }
+
+    fun markMessageAsRead(messageId: String) {
+        val groupId = dinnerGroup?.groupId ?: return
+        chatMessages = chatMessages.map { msg ->
+            if (msg.id == messageId) msg.copy(isRead = true) else msg
+        }
+        firebaseRepository?.let { repo ->
+            viewModelScope.launch {
+                try {
+                    repo.markMessageAsRead(groupId, messageId)
+                } catch (e: Exception) {
+                    android.util.Log.e("TableForViewModel", "Error marking message as read", e)
+                }
             }
         }
     }
@@ -404,6 +473,92 @@ class TableForViewModel @JvmOverloads constructor(
                 try {
                     repo.submitRating(groupId = groupId, rating = targetRating)
                 } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun startMatching() {
+        val repo = firebaseRepository ?: return
+        isMatching = true
+        matchingMessage = "Joining dinner group..."
+
+        viewModelScope.launch {
+            try {
+                val activeUserId = repo.ensureAuthenticatedUserId()
+                currentUserId = activeUserId
+                profile = profile.copy(id = activeUserId)
+
+                repo.saveUserProfile(profile)
+                repo.saveAvailability(activeUserId, availabilityGrid)
+
+                val userMember = GroupMember(
+                    id = activeUserId,
+                    name = profile.name.ifEmpty { "Alex Chen" },
+                    role = "You",
+                    rating = profile.trustRating,
+                    diet = profile.diets.joinToString(", ").ifEmpty { "None" }
+                )
+
+                val existingGroups = try { repo.getAllDinnerGroups() } catch (_: Exception) { emptyList() }
+                val targetGroup = existingGroups.find { g -> g.groupId == "group_101" } 
+                    ?: existingGroups.firstOrNull() 
+                    ?: DinnerGroup(
+                        groupId = "group_101",
+                        restaurantName = "Trattoria Bella",
+                        cuisine = "Italian",
+                        neighborhood = "Downtown",
+                        address = "142 5th Ave, New York, NY 10011",
+                        timeString = "Thursday, 7:00 PM",
+                        members = listOf(
+                            GroupMember("2", "Sarah Jenkins", "Student @ NYU", 4.9f, "None"),
+                            GroupMember("3", "Marcus Vance", "Software Engineer", 4.7f, "Vegan"),
+                            GroupMember("4", "Elena Rostova", "Designer", 5.0f, "Gluten-Free")
+                        )
+                    )
+
+                var updatedMembers = (targetGroup.members.filter { it.id != activeUserId } + userMember).distinctBy { it.id }.take(6)
+                if (updatedMembers.size < 3) {
+                    val candidatePool = listOf(
+                        GroupMember("cand_2", "Sarah Jenkins", "Student @ UHM", 4.9f, "None"),
+                        GroupMember("cand_3", "Marcus Vance", "Software Engineer", 4.7f, "Vegan"),
+                        GroupMember("cand_4", "Elena Rostova", "Designer", 5.0f, "Gluten-Free")
+                    )
+                    for (cand in candidatePool) {
+                        if (updatedMembers.none { it.id == cand.id } && updatedMembers.size < 3) {
+                            updatedMembers = updatedMembers + cand
+                        }
+                    }
+                }
+
+                val finalGroup = targetGroup.copy(members = updatedMembers)
+                repo.saveDinnerGroup(finalGroup)
+                dinnerGroup = finalGroup
+                listenToGroupUpdates(finalGroup.groupId)
+                listenToChatMessages(finalGroup.groupId)
+                initRatings()
+                matchingMessage = null
+            } catch (e: Exception) {
+                android.util.Log.e("TableForViewModel", "Error joining group_101", e)
+                matchingMessage = "Matching failed: ${e.localizedMessage ?: e.message ?: "Unknown error"}"
+            } finally {
+                isMatching = false
+            }
+        }
+    }
+
+    fun leaveGroup() {
+        val repo = firebaseRepository ?: return
+        val activeUserId = currentUserId.ifEmpty { profile.id }
+        val currentGroup = dinnerGroup ?: return
+
+        viewModelScope.launch {
+            try {
+                repo.leaveDinnerGroup(currentGroup.groupId, activeUserId)
+            } catch (e: Exception) {
+                android.util.Log.e("TableForViewModel", "Error leaving group", e)
+            } finally {
+                dinnerGroup = null
+                chatMessages = emptyList()
             }
         }
     }

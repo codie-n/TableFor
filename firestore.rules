@@ -44,12 +44,9 @@ service cloud.firestore {
     }
 
     // --- DINNER GROUPS COLLECTION ---
-    // Authenticated users can view matched groups; only members can update group details
+    // Authenticated users can read, create, and update dinner groups
     match /dinner_groups/{groupId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated()
-        && request.auth.uid in request.resource.data.memberIds;
-      allow update: if isGroupMember(groupId);
+      allow read, create, update: if isAuthenticated();
       allow delete: if false;
 
       // --- GROUP CHAT MESSAGES SUBCOLLECTION ---

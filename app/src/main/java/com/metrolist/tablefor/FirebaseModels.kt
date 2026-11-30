@@ -96,14 +96,14 @@ data class FirestoreAvailabilityCell(
  */
 data class FirestoreDinnerGroup(
     @DocumentId val groupId: String = "",
-    val restaurantName: String = "",
-    val cuisine: String = "",
-    val neighborhood: String = "",
-    val address: String = "",
-    val timeString: String = "",
-    val status: String = "SCHEDULED", // SCHEDULED, COMPLETED, CANCELLED
-    val memberIds: List<String> = emptyList(),
-    val members: List<FirestoreGroupMember> = emptyList(),
+    @get:PropertyName("restaurantName") @field:PropertyName("restaurantName") val restaurantName: String = "",
+    @get:PropertyName("cuisine") @field:PropertyName("cuisine") val cuisine: String = "",
+    @get:PropertyName("neighborhood") @field:PropertyName("neighborhood") val neighborhood: String = "",
+    @get:PropertyName("address") @field:PropertyName("address") val address: String = "",
+    @get:PropertyName("timeString") @field:PropertyName("timeString") val timeString: String = "",
+    @get:PropertyName("status") @field:PropertyName("status") val status: String = "SCHEDULED", // SCHEDULED, COMPLETED, CANCELLED
+    @get:PropertyName("memberIds") @field:PropertyName("memberIds") val memberIds: List<String> = emptyList(),
+    @get:PropertyName("members") @field:PropertyName("members") val members: List<FirestoreGroupMember> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun toDinnerGroup(): DinnerGroup {
@@ -135,11 +135,11 @@ data class FirestoreDinnerGroup(
 }
 
 data class FirestoreGroupMember(
-    val id: String = "",
-    val name: String = "",
-    val role: String = "",
-    val rating: Double = 5.0,
-    val diet: String = ""
+    @get:PropertyName("id") @field:PropertyName("id") val id: String = "",
+    @get:PropertyName("name") @field:PropertyName("name") val name: String = "",
+    @get:PropertyName("role") @field:PropertyName("role") val role: String = "",
+    @get:PropertyName("rating") @field:PropertyName("rating") val rating: Double = 5.0,
+    @get:PropertyName("diet") @field:PropertyName("diet") val diet: String = ""
 ) {
     fun toGroupMember(): GroupMember {
         return GroupMember(
@@ -175,6 +175,7 @@ data class FirestoreChatMessage(
     val senderName: String = "",
     val text: String = "",
     val timestamp: String = "",
+    @get:PropertyName("read") @field:PropertyName("read") val read: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun toChatMessage(currentUserId: String): ChatMessage {
@@ -184,7 +185,7 @@ data class FirestoreChatMessage(
             text = text,
             timestamp = timestamp,
             isMe = (senderId == currentUserId),
-            isRead = true
+            isRead = read
         )
     }
 
@@ -196,7 +197,8 @@ data class FirestoreChatMessage(
                 senderId = senderId,
                 senderName = msg.senderName,
                 text = msg.text,
-                timestamp = msg.timestamp
+                timestamp = msg.timestamp,
+                read = msg.isRead
             )
         }
     }

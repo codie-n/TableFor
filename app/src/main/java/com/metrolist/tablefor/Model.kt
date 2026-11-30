@@ -4,15 +4,15 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class UserProfile(
-    val id: String = "user_1",
-    val name: String = "Steve Brown",
-    val bio: String = "Just moved here, would like to meet new people",
-    val location: String = "Honolulu",
-    val diets: List<String> = listOf("None"),
-    val cuisinePreferences: List<String> = listOf("Italian", "Japanese", "Mexican"),
+    val id: String = "",
+    val name: String = "",
+    val bio: String = "",
+    val location: String = "",
+    val diets: List<String> = emptyList(),
+    val cuisinePreferences: List<String> = emptyList(),
     val budget: String = "$$ (Moderate)",
-    val trustRating: Float = 4.8f,
-    val totalRatings: Int = 12
+    val trustRating: Float = 5.0f,
+    val totalRatings: Int = 0
 )
 
 @Serializable
@@ -55,7 +55,7 @@ data class ChatMessage(
     val text: String,
     val timestamp: String,
     val isMe: Boolean,
-    val isRead: Boolean = true
+    val isRead: Boolean = false
 )
 
 data class MemberRating(

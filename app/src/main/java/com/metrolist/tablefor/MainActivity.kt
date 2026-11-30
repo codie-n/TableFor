@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -159,7 +162,11 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
         NavHost(
             navController = navController,
             startDestination = Screen.Profile,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = { fadeIn(animationSpec = tween(200)) },
+            exitTransition = { fadeOut(animationSpec = tween(200)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(200)) },
+            popExitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
             composable<Screen.Profile> {
                 ProfileScreen(viewModel = viewModel)
@@ -654,12 +661,16 @@ fun ScheduleScreen(viewModel: TableForViewModel = viewModel()) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MatchScreen(
     viewModel: TableForViewModel = viewModel(),
     onOpenChat: () -> Unit = {}
 ) {
     val group = viewModel.dinnerGroup
+    val isMatching = viewModel.isMatching
+    val matchingMessage = viewModel.matchingMessage
+    val availableSlots = viewModel.availabilityGrid.filter { it.isAvailable }
 
     LazyColumn(
         modifier = Modifier
@@ -667,7 +678,170 @@ fun MatchScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (group != null) {
+        if (group == null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Groups,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    "Find Dinner Companions",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    "Connect with 3 to 6 local members for dinner based on your availability.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "Your Availability Summary",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        if (availableSlots.isEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFD32F2F), modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "No available slots selected yet. Set your free times in the Schedule tab first!",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFD32F2F)
+                                )
+                            }
+                        } else {
+                            Text(
+                                "Selected Available Slots (${availableSlots.size}):",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableSlots.take(6).forEach { cell ->
+                                    SuggestionChip(
+                                        onClick = {},
+                                        label = {
+                                            Text(
+                                                "${cell.dayLabel.substringBefore(",")} @ ${cell.timeSlot}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        },
+                                        icon = {
+                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    )
+                                }
+                                if (availableSlots.size > 6) {
+                                    SuggestionChip(
+                                        onClick = {},
+                                        label = { Text("+${availableSlots.size - 6} more", fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (matchingMessage != null) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                matchingMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Button(
+                    onClick = { viewModel.startMatching() },
+                    enabled = !isMatching,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                ) {
+                    if (isMatching) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Matching in Progress...", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Default.Groups, contentDescription = "Start Matching", modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Start Matching", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("How Group Matching Works", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("1. Prioritizes open scheduled groups (< 6 members) with matching time slots.", fontSize = 12.sp, color = Color.Gray)
+                        Text("2. Groups 3 to 6 members with overlapping schedule availability.", fontSize = 12.sp, color = Color.Gray)
+                        Text("3. Recommends local restaurants matching budget and dietary preferences.", fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
+            }
+        } else {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -761,7 +935,7 @@ fun MatchScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Table Group Members (${group.members.size})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text("Table Group Members (${group.members.size}/6)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(2.dp))
                         Text("Matched based on availability, budget, and reliability tier.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     }
@@ -814,6 +988,22 @@ fun MatchScreen(
                     }
                 }
             }
+
+            item {
+                OutlinedButton(
+                    onClick = { viewModel.leaveGroup() },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD32F2F)),
+                    border = BorderStroke(1.dp, Color(0xFFD32F2F)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rematch", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Leave Group & Rematch", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
@@ -825,6 +1015,12 @@ fun ChatScreen(
 ) {
     val messages = viewModel.chatMessages
     var inputMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(messages) {
+        messages.filter { !it.isMe && !it.isRead }.forEach { unreadMsg ->
+            viewModel.markMessageAsRead(unreadMsg.id)
+        }
+    }
 
     Column(
         modifier = Modifier

@@ -158,7 +158,10 @@ class FirebaseRepository(
             val docRef = fs.collection("users").document(profile.id)
             val firestoreUser = FirestoreUserProfile.fromUserProfile(profile)
             docRef.set(firestoreUser).await()
-        } catch (_: Exception) {}
+            android.util.Log.d("FirebaseRepository", "Successfully saved user profile ${profile.id}")
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to save user profile ${profile.id}: ${e.message}", e)
+        }
     }
 
     // --- SCHEDULES ---
@@ -268,10 +271,128 @@ class FirebaseRepository(
                 cells = firestoreCells
             )
             docRef.set(schedule).await()
-        } catch (_: Exception) {}
+            android.util.Log.d("FirebaseRepository", "Successfully saved availability for ${targetId}")
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to save availability for ${targetId}: ${e.message}", e)
+        }
     }
 
     // --- DINNER GROUPS ---
+    private fun getGroupPrefs(): android.content.SharedPreferences? {
+        return getApplicationContext()?.getSharedPreferences("tablefor_user_groups", android.content.Context.MODE_PRIVATE)
+    }
+
+    fun saveLocalDinnerGroup(group: DinnerGroup) {
+        val prefs = getGroupPrefs() ?: return
+        for (member in group.members) {
+            if (member.id.isBlank()) continue
+            val json = try {
+                org.json.JSONObject().apply {
+                    put("groupId", group.groupId)
+                    put("restaurantName", group.restaurantName)
+                    put("cuisine", group.cuisine)
+                    put("neighborhood", group.neighborhood)
+                    put("address", group.address)
+                    put("timeString", group.timeString)
+                    val membersArr = org.json.JSONArray()
+                    for (m in group.members) {
+                        membersArr.put(org.json.JSONObject().apply {
+                            put("id", m.id)
+                            put("name", m.name)
+                            put("role", m.role)
+                            put("rating", m.rating.toDouble())
+                            put("diet", m.diet)
+                        })
+                    }
+                    put("members", membersArr)
+                }.toString()
+            } catch (e: Exception) {
+                null
+            }
+            if (json != null) {
+                prefs.edit().putString(member.id, json).apply()
+            }
+        }
+    }
+
+    fun getLocalDinnerGroup(userId: String): DinnerGroup? {
+        val prefs = getGroupPrefs() ?: return null
+        if (userId.isBlank()) return null
+        val jsonStr = prefs.getString(userId, null) ?: return null
+        return try {
+            val obj = org.json.JSONObject(jsonStr)
+            val membersArr = obj.getJSONArray("members")
+            val membersList = mutableListOf<GroupMember>()
+            for (i in 0 until membersArr.length()) {
+                val mObj = membersArr.getJSONObject(i)
+                membersList.add(
+                    GroupMember(
+                        id = mObj.getString("id"),
+                        name = mObj.getString("name"),
+                        role = mObj.getString("role"),
+                        rating = mObj.getDouble("rating").toFloat(),
+                        diet = mObj.getString("diet")
+                    )
+                )
+            }
+            DinnerGroup(
+                groupId = obj.getString("groupId"),
+                restaurantName = obj.getString("restaurantName"),
+                cuisine = obj.getString("cuisine"),
+                neighborhood = obj.getString("neighborhood"),
+                address = obj.getString("address"),
+                timeString = obj.getString("timeString"),
+                members = membersList
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun clearLocalDinnerGroup(userId: String) {
+        val prefs = getGroupPrefs() ?: return
+        if (userId.isNotBlank()) {
+            prefs.edit().remove(userId).apply()
+        }
+    }
+
+    suspend fun signInAnonymously(): String {
+        val a = auth ?: throw IllegalStateException("Firebase Authentication is not available.")
+        if (a.currentUser != null) {
+            return a.currentUser!!.uid
+        }
+        val result = a.signInAnonymously().await()
+        val user = result.user ?: throw IllegalStateException("Anonymous sign-in failed")
+
+        val initialProfile = UserProfile(
+            id = user.uid,
+            name = "TableFor Member",
+            bio = "TableFor member",
+            location = "Downtown",
+            diets = emptyList(),
+            cuisinePreferences = listOf("Italian", "Japanese"),
+            budget = "$$ (Moderate)",
+            trustRating = 5.0f,
+            totalRatings = 0
+        )
+        try {
+            saveUserProfile(initialProfile)
+        } catch (_: Exception) {}
+        return user.uid
+    }
+
+    suspend fun ensureAuthenticatedUserId(): String {
+        val a = auth ?: return currentUserId.ifEmpty { "user_1" }
+        val existingUid = a.currentUser?.uid
+        if (!existingUid.isNullOrBlank()) return existingUid
+        return try {
+            signInAnonymously()
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Anonymous auth fallback failed", e)
+            currentUserId.ifEmpty { "user_1" }
+        }
+    }
+
     fun getDinnerGroup(groupId: String): Flow<DinnerGroup?> = callbackFlow {
         val fs = firestore
         if (fs == null) {
@@ -282,24 +403,164 @@ class FirebaseRepository(
         val docRef = fs.collection("dinner_groups").document(groupId)
         val subscription = docRef.addSnapshotListener { snapshot, error ->
             if (error != null) {
-                close(error)
+                android.util.Log.e("FirebaseRepository", "Error listening to group $groupId: ${error.message}")
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
-                val group = snapshot.toObject(FirestoreDinnerGroup::class.java)
-                trySend(group?.toDinnerGroup())
-            } else {
-                trySend(null)
+                val firestoreGroup = snapshot.toObject(FirestoreDinnerGroup::class.java)
+                val group = firestoreGroup?.toDinnerGroup()
+                if (group != null) {
+                    saveLocalDinnerGroup(group)
+                    trySend(group)
+                }
+            }
+        }
+        awaitClose { subscription.remove() }
+    }
+
+    fun getUserGroupForUser(userId: String): Flow<DinnerGroup?> = callbackFlow {
+        val targetId = userId.ifEmpty { currentUserId }
+
+        val localGroup = getLocalDinnerGroup(targetId)
+        if (localGroup != null) {
+            trySend(localGroup)
+        }
+
+        val fs = firestore
+        if (fs == null || targetId.isEmpty()) {
+            awaitClose { }
+            return@callbackFlow
+        }
+        val query = fs.collection("dinner_groups")
+            .whereArrayContains("memberIds", targetId)
+
+        val subscription = query.addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                return@addSnapshotListener
+            }
+            if (snapshot != null && !snapshot.isEmpty) {
+                val group = snapshot.documents.firstOrNull()?.toObject(FirestoreDinnerGroup::class.java)?.toDinnerGroup()
+                if (group != null) {
+                    saveLocalDinnerGroup(group)
+                    trySend(group)
+                }
             }
         }
         awaitClose { subscription.remove() }
     }
 
     suspend fun saveDinnerGroup(group: DinnerGroup) {
+        val fs = firestore
+            ?: throw IllegalStateException("Firestore is unavailable")
+
+        try {
+            val docRef = fs.collection("dinner_groups")
+                .document(group.groupId)
+
+            val firestoreGroup =
+                FirestoreDinnerGroup.fromDinnerGroup(group)
+
+            docRef.update(
+                mapOf(
+                    "memberIds" to firestoreGroup.memberIds,
+                    "members" to firestoreGroup.members
+                )
+            ).await()
+
+            saveLocalDinnerGroup(group)
+
+            android.util.Log.d(
+                "FirebaseRepository",
+                "Successfully saved group ${group.groupId}"
+            )
+        } catch (e: Exception) {
+            android.util.Log.e(
+                "FirebaseRepository",
+                "Failed to save group ${group.groupId}",
+                e
+            )
+
+            throw e
+        }
+    }
+
+    suspend fun getAllDinnerGroups(): List<DinnerGroup> {
+        val fs = firestore ?: return emptyList()
+        return try {
+            val snapshot = fs.collection("dinner_groups").get().await()
+            snapshot.documents.mapNotNull { doc ->
+                doc.toObject(FirestoreDinnerGroup::class.java)?.toDinnerGroup()
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to get all dinner groups", e)
+            emptyList()
+        }
+    }
+
+    suspend fun getAllUserSchedules(): Map<String, List<AvailabilityCell>> {
+        val fs = firestore ?: return emptyMap()
+        return try {
+            val snapshot = fs.collection("schedules").get().await()
+            val map = mutableMapOf<String, List<AvailabilityCell>>()
+            for (doc in snapshot.documents) {
+                val schedule = doc.toObject(FirestoreSchedule::class.java)
+                if (schedule != null) {
+                    val uid = schedule.userId.ifEmpty { doc.id }
+                    val cells = schedule.cells.map { it.toAvailabilityCell() }
+                    map[uid] = cells
+                }
+            }
+            map
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to get all user schedules", e)
+            emptyMap()
+        }
+    }
+
+    suspend fun getAllUserProfiles(): Map<String, UserProfile> {
+        val fs = firestore ?: return emptyMap()
+        return try {
+            val snapshot = fs.collection("users").get().await()
+            val map = mutableMapOf<String, UserProfile>()
+            for (doc in snapshot.documents) {
+                val profile = doc.toObject(FirestoreUserProfile::class.java)?.toUserProfile()
+                if (profile != null) {
+                    val uid = profile.id.ifEmpty { doc.id }
+                    map[uid] = profile
+                }
+            }
+            map
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to get all user profiles", e)
+            emptyMap()
+        }
+    }
+
+    suspend fun leaveDinnerGroup(groupId: String, userId: String) {
+        clearLocalDinnerGroup(userId)
         val fs = firestore ?: return
-        val docRef = fs.collection("dinner_groups").document(group.groupId)
-        val firestoreGroup = FirestoreDinnerGroup.fromDinnerGroup(group)
-        docRef.set(firestoreGroup).await()
+        try {
+            val docRef = fs.collection("dinner_groups").document(groupId)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                val group = snapshot.toObject(FirestoreDinnerGroup::class.java)
+                if (group != null) {
+                    val updatedMembers = group.members.filter { it.id != userId }
+                    val updatedMemberIds = group.memberIds.filter { it != userId }
+                    if (updatedMembers.isEmpty()) {
+                        docRef.delete().await()
+                    } else {
+                        val updatedGroup = group.copy(
+                            members = updatedMembers,
+                            memberIds = updatedMemberIds
+                        )
+                        docRef.set(updatedGroup).await()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Failed to leave dinner group in Firestore", e)
+        }
     }
 
     // --- CHAT MESSAGES ---
@@ -333,14 +594,38 @@ class FirebaseRepository(
     }
 
     suspend fun sendMessage(groupId: String, senderId: String = currentUserId, message: ChatMessage) {
-        val fs = firestore ?: return
+        val fs = firestore
+        if (fs == null) {
+            android.util.Log.e("FirebaseRepository", "Cannot send message: Firestore instance is null")
+            return
+        }
+        val effectiveSenderId = if (senderId.isNotBlank()) senderId else (currentUserId.ifEmpty { "user_1" })
         val messageRef = fs.collection("dinner_groups")
             .document(groupId)
             .collection("messages")
             .document(message.id)
 
-        val firestoreMsg = FirestoreChatMessage.fromChatMessage(groupId, senderId, message)
-        messageRef.set(firestoreMsg).await()
+        val firestoreMsg = FirestoreChatMessage.fromChatMessage(groupId, effectiveSenderId, message)
+        try {
+            messageRef.set(firestoreMsg).await()
+            android.util.Log.d("FirebaseRepository", "Successfully stored message in Firestore: ${message.id}")
+        } catch (e: Exception) {
+            android.util.Log.w("FirebaseRepository", "Firestore offline/dummy mode: message stored locally", e)
+        }
+    }
+
+    suspend fun markMessageAsRead(groupId: String, messageId: String) {
+        val fs = firestore ?: return
+        try {
+            val messageRef = fs.collection("dinner_groups")
+                .document(groupId)
+                .collection("messages")
+                .document(messageId)
+            messageRef.update("read", true).await()
+            android.util.Log.d("FirebaseRepository", "Marked message $messageId as read in Firestore")
+        } catch (e: Exception) {
+            android.util.Log.e("FirebaseRepository", "Error marking message $messageId as read in Firestore", e)
+        }
     }
 
     // --- POST-DINNER RATINGS ---
