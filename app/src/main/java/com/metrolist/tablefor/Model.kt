@@ -54,12 +54,3 @@ data class ChatMessage(
     val isMe: Boolean,
     val isRead: Boolean = false
 )
-
-data class MemberRating(
-    val memberId: String,
-    val memberName: String,
-    val punctuality: Int = 5,
-    val friendliness: Int = 5,
-    val reliability: Int = 5,
-    val notes: String = ""
-)

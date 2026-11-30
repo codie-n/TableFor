@@ -6,9 +6,14 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Where "We had dinner" stands. */
 sealed interface FinishState {
@@ -20,6 +25,8 @@ sealed interface FinishState {
     data class Failed(val groupId: String, val message: String) : FinishState
 }
 
+enum class DinnersLoad { Loading, Loaded, Failed }
+
 class ReviewViewModel(
     private val repository: ReviewRepository = FirestoreReviewRepository()
 ) : ViewModel() {
@@ -30,6 +37,25 @@ class ReviewViewModel(
     var finishState by mutableStateOf<FinishState>(FinishState.Idle)
         private set
 
+    /** The finished dinners you were at, newest first. */
+    var dinners by mutableStateOf<List<FinishedDinner>>(emptyList())
+        private set
+
+    var dinnersLoad by mutableStateOf(DinnersLoad.Loading)
+        private set
+
+    /** The dinner open on the Rate tab, or null for the list. It may not have arrived in [dinners] yet. */
+    var openDinnerId by mutableStateOf<String?>(null)
+        private set
+
+    private var savedRatings by mutableStateOf<Map<String, SavedRatings>>(emptyMap())
+    private var drafts by mutableStateOf(ReviewDrafts())
+    private var submits by mutableStateOf<Map<String, SubmitState>>(emptyMap())
+
+    /** The latest Submit of each dinner. Only that one updates the screen. */
+    private val latestSubmits = mutableMapOf<String, Int>()
+    private var submitCount = 0
+
     /** Counts changes of user, so work started for one user never touches the next one's screen. */
     private var session = 0
 
@@ -37,6 +63,7 @@ class ReviewViewModel(
         viewModelScope.launch {
             repository.userIds().distinctUntilChanged().collectLatest { newUserId ->
                 switchUser(newUserId)
+                if (newUserId != null) followDinners(newUserId)
             }
         }
     }
@@ -45,6 +72,46 @@ class ReviewViewModel(
         session++
         userId = newUserId
         finishState = FinishState.Idle
+
+        dinners = emptyList()
+        dinnersLoad = DinnersLoad.Loading
+        openDinnerId = null
+        savedRatings = emptyMap()
+        drafts = drafts.forUser(newUserId)
+        submits = emptyMap()
+        latestSubmits.clear()
+    }
+
+    /** Follows this user's finished dinners, and for each of them the ratings they gave, until cancelled. */
+    private suspend fun followDinners(activeUserId: String) = coroutineScope {
+        val ratingJobs = mutableMapOf<String, Job>()
+        repository.finishedDinners(activeUserId)
+            .catch { e ->
+                android.util.Log.w("ReviewViewModel", "Couldn't load the finished dinners", e)
+                dinnersLoad = DinnersLoad.Failed
+            }
+            .collect { finished ->
+                dinners = newestFirst(finished)
+                dinnersLoad = DinnersLoad.Loaded
+
+                val groupIds = finished.map { it.groupId }.toSet()
+                for (gone in ratingJobs.keys - groupIds) {
+                    ratingJobs.remove(gone)?.cancel()
+                    savedRatings = savedRatings - gone
+                }
+                for (groupId in groupIds - ratingJobs.keys) {
+                    ratingJobs[groupId] = launch { followRatings(groupId, activeUserId) }
+                }
+            }
+    }
+
+    private suspend fun followRatings(groupId: String, activeUserId: String) {
+        repository.myRatings(groupId, activeUserId)
+            .catch { e ->
+                android.util.Log.w("ReviewViewModel", "Couldn't load your ratings for group $groupId", e)
+                savedRatings = savedRatings + (groupId to SavedRatings.Failed)
+            }
+            .collect { savedRatings = savedRatings + (groupId to SavedRatings.Loaded(it)) }
     }
 
     // --- We had dinner ---
@@ -69,7 +136,10 @@ class ReviewViewModel(
                 android.util.Log.w("ReviewViewModel", "Couldn't finish group $groupId", e)
                 FinishState.Failed(groupId, FINISH_FAILED)
             }
-            if (session == startedIn) finishState = result
+            if (session == startedIn) {
+                if (result is FinishState.Finished) openDinner(groupId)
+                finishState = result
+            }
         }
     }
 
@@ -78,7 +148,99 @@ class ReviewViewModel(
         if (finishState is FinishState.Finished) finishState = FinishState.Idle
     }
 
+    // --- The Rate tab ---
+
+    /** Whether any dinner is still to rate, for the dot on the tab. */
+    val hasDinnersToRate: Boolean
+        get() = dinners.any { statusOf(it) == DinnerStatus.ToRate }
+
+    fun membersToRate(dinner: FinishedDinner): List<TableMember> =
+        rateableMembers(dinner.members, userId.orEmpty())
+
+    fun statusOf(dinner: FinishedDinner): DinnerStatus =
+        dinnerStatus(membersToRate(dinner), savedRatings[dinner.groupId])
+
+    fun savedRatingsOf(groupId: String): SavedRatings? = savedRatings[groupId]
+
+    fun submitStateOf(groupId: String): SubmitState? = submits[groupId]
+
+    fun formOf(dinner: FinishedDinner): Map<String, MemberDraft> =
+        drafts.form(dinner.groupId, membersToRate(dinner), savedByMember(dinner.groupId))
+
+    private fun savedByMember(groupId: String): Map<String, MemberDraft> =
+        (savedRatings[groupId] as? SavedRatings.Loaded)?.byMember.orEmpty()
+
+    fun openDinner(groupId: String) {
+        openDinnerId = groupId
+    }
+
+    /** Back to the list. The thanks don't come back with the dinner. */
+    fun closeDinner() {
+        val groupId = openDinnerId ?: return
+        openDinnerId = null
+        if (submits[groupId]?.phase == SubmitPhase.Saved) submits = submits - groupId
+    }
+
+    fun editRating(groupId: String, memberId: String, draft: MemberDraft) {
+        // Only once your saved ratings are in: a change made before that would start from an empty card.
+        if (savedRatings[groupId] !is SavedRatings.Loaded) return
+        val state = submits[groupId]
+        if (state?.phase == SubmitPhase.Saving) return
+
+        drafts = drafts.edit(groupId, memberId, draft.copy(notes = cappedNote(draft.notes)))
+        if (state != null) submits = submits + (groupId to state.copy(editedSince = true))
+    }
+
+    /** Saves the whole dinner in one batch. Nothing is written before this. */
+    fun submitRatings(groupId: String) {
+        val activeUserId = userId ?: return
+        val dinner = dinners.find { it.groupId == groupId } ?: return
+        if (savedRatings[groupId] !is SavedRatings.Loaded) return
+        if (submits[groupId]?.phase == SubmitPhase.Saving) return
+
+        val members = membersToRate(dinner)
+        val form = formOf(dinner)
+        if (!isFormComplete(members, form)) return
+        val documents = ratingDocuments(groupId, activeUserId, members, form)
+
+        val startedIn = session
+        val submitId = ++submitCount
+        latestSubmits[groupId] = submitId
+        fun show(phase: SubmitPhase) {
+            if (session != startedIn || latestSubmits[groupId] != submitId) return
+            val editedSince = submits[groupId]?.editedSince == true && phase != SubmitPhase.Saving
+            submits = submits + (groupId to SubmitState(phase, editedSince))
+        }
+
+        show(SubmitPhase.Saving)
+        // Firestore keeps a write it can't send yet, so this can take as long as the phone is offline.
+        val write = viewModelScope.async {
+            try {
+                repository.submitRatings(groupId, activeUserId, documents)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ReviewViewModel", "Couldn't save the ratings for group $groupId", e)
+                false
+            }
+        }
+        viewModelScope.launch {
+            val soon = withTimeoutOrNull(SAVED_ON_PHONE_AFTER_MILLIS) { write.await() }
+            if (soon == null) show(SubmitPhase.SavedOnPhone)
+
+            val saved = soon ?: write.await()
+            show(if (saved) SubmitPhase.Saved else SubmitPhase.Failed)
+            if (saved && session == startedIn) {
+                drafts = drafts.withoutSaved(groupId, savedByMember(groupId))
+            }
+        }
+    }
+
     companion object {
+        /** How long Submit waits for the server before saying the ratings are on this phone. */
+        const val SAVED_ON_PHONE_AFTER_MILLIS = 3_000L
+
         const val FINISH_FAILED =
             "Couldn't mark this dinner as finished, so your group hasn't changed. Check your connection and try again."
         const val FINISH_NOT_A_MEMBER = "You're no longer in this group, so you can't finish its dinner."

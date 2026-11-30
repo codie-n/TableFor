@@ -146,7 +146,13 @@ fun MainAppScaffold(
                 items.forEach { item ->
                     val selected = currentDestination?.contains(item.screen::class.simpleName ?: "") == true
                     NavigationBarItem(
-                        icon = { Icon(item.icon, contentDescription = item.title) },
+                        icon = {
+                            if (item.screen == Screen.Rate) {
+                                RateTabIcon(item, showDot = reviewViewModel.hasDinnersToRate)
+                            } else {
+                                Icon(item.icon, contentDescription = item.title)
+                            }
+                        },
                         label = { Text(item.title) },
                         selected = selected,
                         onClick = {
@@ -203,7 +209,7 @@ fun MainAppScaffold(
                 )
             }
             composable<Screen.Rate> {
-                RatingScreen(viewModel = viewModel)
+                ReviewScreen(viewModel = reviewViewModel)
             }
         }
 
@@ -1212,105 +1218,6 @@ fun ChatScreen(
     }
 }
 
-@Composable
-fun RatingScreen(viewModel: TableForViewModel = viewModel()) {
-    val ratings = viewModel.memberRatings
-    var submitted by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Rate Dinner Companions", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Rate your dinner companions to maintain a friendly, reliable community.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                }
-            }
-        }
-
-        items(ratings) { rating ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(rating.memberName.take(1), fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(rating.memberName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    RatingSliderRow(label = "Punctuality", score = rating.punctuality) { newScore ->
-                        viewModel.updateRating(rating.memberId, newScore, rating.friendliness, rating.reliability, rating.notes)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RatingSliderRow(label = "Friendliness", score = rating.friendliness) { newScore ->
-                        viewModel.updateRating(rating.memberId, rating.punctuality, newScore, rating.reliability, rating.notes)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RatingSliderRow(label = "Reliability", score = rating.reliability) { newScore ->
-                        viewModel.updateRating(rating.memberId, rating.punctuality, rating.friendliness, newScore, rating.notes)
-                    }
-                }
-            }
-        }
-
-        item {
-            Button(
-                onClick = { submitted = true },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) {
-                Text("Submit Ratings", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
-            if (submitted) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Thank you! Ratings submitted successfully.", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(32.dp))
-        }
-    }
-}
-
-@Composable
-fun RatingSliderRow(label: String, score: Int, onScoreChanged: (Int) -> Unit) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, fontSize = 14.sp)
-            Text("$score / 5", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
-        }
-        Slider(
-            value = score.toFloat(),
-            onValueChange = { onScoreChanged(it.toInt().coerceIn(1, 5)) },
-            valueRange = 1f..5f,
-            steps = 3
-        )
-    }
-}
-
 
 @Preview(name = "Main App Scaffold", showBackground = true, showSystemUi = true)
 @Composable
@@ -1358,13 +1265,5 @@ fun MatchScreenPreview() {
 fun ChatScreenPreview() {
     MaterialTheme {
         ChatScreen(onExit = {})
-    }
-}
-
-@Preview(name = "Rating Screen", showBackground = true)
-@Composable
-fun RatingScreenPreview() {
-    MaterialTheme {
-        RatingScreen()
     }
 }

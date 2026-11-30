@@ -1,11 +1,16 @@
 package com.metrolist.tablefor
 
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 /** What the Review section reads and writes. The tests use a fake. */
@@ -15,6 +20,15 @@ interface ReviewRepository {
 
     /** Marks a group as finished, in a transaction. Throws if it can't reach the server. */
     suspend fun finishDinner(groupId: String, userId: String): FinishOutcome
+
+    /** The finished dinners this user was at, in no particular order. */
+    fun finishedDinners(userId: String): Flow<List<FinishedDinner>>
+
+    /** The ratings this user gave at one dinner, by the member they're about. */
+    fun myRatings(groupId: String, userId: String): Flow<Map<String, MemberDraft>>
+
+    /** Writes one dinner's ratings in a single batch. Returns once the server confirms, throws if it refuses. */
+    suspend fun submitRatings(groupId: String, userId: String, documents: List<RatingDocument>)
 }
 
 /** The Firebase implementation. With no Firebase it's signed out, and it writes nothing. */
@@ -57,6 +71,61 @@ class FirestoreReviewRepository(
             }
             outcome
         }.await()
+    }
+
+    override fun finishedDinners(userId: String): Flow<List<FinishedDinner>> {
+        // The same query as the Match tab's, with the status checked here, so it needs no new index.
+        val query = firestore?.collection("dinner_groups")?.whereArrayContains("memberIds", userId)
+        return snapshots(query).map { snapshot ->
+            snapshot.documents.filter { it.get("status") == STATUS_COMPLETED }.map(::finishedDinner)
+        }
+    }
+
+    override fun myRatings(groupId: String, userId: String): Flow<Map<String, MemberDraft>> {
+        // The rules only allow reading your own ratings, so the query has to ask for just those.
+        val query = firestore?.collection("dinner_groups")?.document(groupId)?.collection("ratings")
+            ?.whereEqualTo("raterUserId", userId)
+        return snapshots(query).map { snapshot ->
+            snapshot.documents.mapNotNull { document ->
+                val fields = document.data ?: return@mapNotNull null
+                val targetId = fields["targetUserId"] as? String ?: return@mapNotNull null
+                savedRating(fields)?.let { targetId to it }
+            }.toMap()
+        }
+    }
+
+    override suspend fun submitRatings(groupId: String, userId: String, documents: List<RatingDocument>) {
+        val db = requireFirestore(userId)
+        val ratings = db.collection("dinner_groups").document(groupId).collection("ratings")
+        val batch = db.batch()
+        for (document in documents) {
+            batch.set(
+                ratings.document(document.id),
+                document.fields + ("submittedAt" to FieldValue.serverTimestamp())
+            )
+        }
+        batch.commit().await()
+    }
+
+    private fun snapshots(query: Query?): Flow<QuerySnapshot> = callbackFlow {
+        val registration = query?.addSnapshotListener { snapshot, error ->
+            if (error != null) close(error) else if (snapshot != null) trySend(snapshot)
+        }
+        awaitClose { registration?.remove() }
+    }
+
+    private fun finishedDinner(group: DocumentSnapshot): FinishedDinner {
+        val names = (group.get("members") as? List<*>).orEmpty()
+            .filterIsInstance<Map<*, *>>()
+            .associate { (it["id"] as? String).orEmpty() to (it["name"] as? String).orEmpty() }
+        val completedAt =
+            group.get("completedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) as? Timestamp
+        return FinishedDinner(
+            groupId = group.id,
+            restaurantName = group.get("restaurantName") as? String ?: "",
+            members = tableMembers(stringList(group.get("memberIds")), names),
+            completedAtMillis = completedAt?.toDate()?.time
+        )
     }
 
     /** Firestore, for a write by [userId], who has to be the signed-in user. */
