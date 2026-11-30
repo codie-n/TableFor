@@ -94,6 +94,11 @@ fun MainAppScaffold(
     reviewViewModel: ReviewViewModel = viewModel()
 ) {
     val navController = rememberNavController()
+
+    // Your score and your group's, for Profile and Match. Again after a change of user, which clears them.
+    val scoreIds = viewModel.dinnerGroup?.members.orEmpty().map { it.id }.toSet() + reviewViewModel.userId.orEmpty()
+    LaunchedEffect(reviewViewModel.userId, scoreIds) { reviewViewModel.followReputations(scoreIds) }
+
     val items = listOf(
         NavigationItem("Profile", Screen.Profile, Icons.Default.Person),
         NavigationItem("Schedule", Screen.Schedule, Icons.Default.DateRange),
@@ -179,7 +184,7 @@ fun MainAppScaffold(
             popExitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
             composable<Screen.Profile> {
-                ProfileScreen(viewModel = viewModel)
+                ProfileScreen(viewModel = viewModel, reviewViewModel = reviewViewModel)
             }
             composable<Screen.Schedule> {
                 ScheduleScreen(viewModel = viewModel)
@@ -229,7 +234,10 @@ fun MainAppScaffold(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileScreen(viewModel: TableForViewModel = viewModel()) {
+fun ProfileScreen(
+    viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel()
+) {
     val profile = viewModel.profile
     var name by remember { mutableStateOf(profile.name) }
     var bio by remember { mutableStateOf(profile.bio) }
@@ -277,12 +285,7 @@ fun ProfileScreen(viewModel: TableForViewModel = viewModel()) {
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        "Trust Score: ${profile.trustRating} ★ (${profile.totalRatings} dinners)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    TrustScore(reviewViewModel.reputations[reviewViewModel.userId])
                 }
             }
         }
@@ -1001,19 +1004,7 @@ fun MatchScreen(
                                 Text("${member.role} • Diet: $displayDiet", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFFFB300).copy(alpha = 0.15f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("${member.rating}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF8D6E63))
-                            }
-                        }
+                        MemberScoreBadge(reviewViewModel.reputations[member.id])
                     }
                 }
             }

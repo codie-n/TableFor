@@ -21,6 +21,8 @@ class FakeReviewRepository(signedInAs: String? = "a") : ReviewRepository {
     private val dinners = mutableMapOf<String, MutableSharedFlow<List<FinishedDinner>?>>()
     private val ratings = mutableMapOf<String, MutableSharedFlow<Map<String, MemberDraft>?>>()
 
+    private val reputationFlows = mutableMapOf<String, MutableSharedFlow<Reputation?>>()
+
     /** Each Submit waits for the test to confirm or refuse it. */
     class Submit(val groupId: String, val userId: String, val documents: List<RatingDocument>) {
         val answer = CompletableDeferred<Unit>()
@@ -44,6 +46,12 @@ class FakeReviewRepository(signedInAs: String? = "a") : ReviewRepository {
     override suspend fun submitRatings(groupId: String, userId: String, documents: List<RatingDocument>) {
         Submit(groupId, userId, documents).also { submits += it }.answer.await()
     }
+
+    override fun reputation(userId: String): Flow<Reputation?> = reputationOf(userId)
+
+    fun sendReputation(userId: String, value: Reputation?) = reputationOf(userId).tryEmit(value)
+
+    private fun reputationOf(userId: String) = reputationFlows.getOrPut(userId) { MutableSharedFlow(replay = 1) }
 
     /** Sends a snapshot of the finished dinners, or an error for null. */
     fun sendDinners(userId: String, value: List<FinishedDinner>?) = dinnersOf(userId).tryEmit(value)

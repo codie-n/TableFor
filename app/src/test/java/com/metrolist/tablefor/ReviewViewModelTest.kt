@@ -254,6 +254,38 @@ class ReviewViewModelTest {
         assertEquals(mapOf("a" to MemberDraft()), viewModel.form())
     }
 
+    // --- Scores ---
+
+    @Test
+    fun `it follows the reputations asked for, and forgets the rest`() {
+        val score = Reputation(4.5, 4.5, 4.5, 4.5, raterCount = 3, dinnerCount = 1)
+        val viewModel = ReviewViewModel(repository)
+        viewModel.followReputations(setOf("a", "b", ""))
+        repository.sendReputation("a", score)
+        repository.sendReputation("b", score)
+        assertEquals(setOf("a", "b"), viewModel.reputations.keys)
+
+        viewModel.followReputations(setOf("a", "c"))
+        assertEquals(setOf("a"), viewModel.reputations.keys)
+        repository.sendReputation("b", score.copy(score = 1.0))
+        assertEquals(setOf("a"), viewModel.reputations.keys)
+
+        repository.sendReputation("a", null)
+        assertTrue(viewModel.reputations.isEmpty())
+    }
+
+    @Test
+    fun `a change of user clears the reputations, and they can be followed again`() {
+        val score = Reputation(4.5, 4.5, 4.5, 4.5, raterCount = 3, dinnerCount = 1)
+        val viewModel = ReviewViewModel(repository)
+        viewModel.followReputations(setOf("a"))
+        repository.sendReputation("a", score)
+        repository.user.value = "b"
+        assertTrue(viewModel.reputations.isEmpty())
+        viewModel.followReputations(setOf("a", "b"))
+        assertEquals(mapOf("a" to score), viewModel.reputations)
+    }
+
     // --- We had dinner ---
 
     @Test

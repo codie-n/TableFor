@@ -48,6 +48,12 @@ class ReviewViewModel(
     var openDinnerId by mutableStateOf<String?>(null)
         private set
 
+    /** Reputations by user ID. Someone with none, or not loaded, isn't in it. */
+    var reputations by mutableStateOf<Map<String, Reputation>>(emptyMap())
+        private set
+
+    private val reputationJobs = mutableMapOf<String, Job>()
+
     private var savedRatings by mutableStateOf<Map<String, SavedRatings>>(emptyMap())
     private var drafts by mutableStateOf(ReviewDrafts())
     private var submits by mutableStateOf<Map<String, SubmitState>>(emptyMap())
@@ -80,6 +86,10 @@ class ReviewViewModel(
         drafts = drafts.forUser(newUserId)
         submits = emptyMap()
         latestSubmits.clear()
+
+        reputationJobs.values.forEach { it.cancel() }
+        reputationJobs.clear()
+        reputations = emptyMap()
     }
 
     /** Follows this user's finished dinners, and for each of them the ratings they gave, until cancelled. */
@@ -112,6 +122,27 @@ class ReviewViewModel(
                 savedRatings = savedRatings + (groupId to SavedRatings.Failed)
             }
             .collect { savedRatings = savedRatings + (groupId to SavedRatings.Loaded(it)) }
+    }
+
+    // --- Scores ---
+
+    /** Follows the reputation of these people, and stops following anyone else's. */
+    fun followReputations(userIds: Set<String>) {
+        if (userId == null) return
+        val wanted = userIds.filter { it.isNotBlank() }.toSet()
+        for (gone in reputationJobs.keys - wanted) {
+            reputationJobs.remove(gone)?.cancel()
+            reputations = reputations - gone
+        }
+        for (id in wanted - reputationJobs.keys) {
+            reputationJobs[id] = viewModelScope.launch {
+                repository.reputation(id)
+                    .catch { e -> android.util.Log.w("ReviewViewModel", "Couldn't load the reputation of $id", e) }
+                    .collect { reputation ->
+                        reputations = if (reputation == null) reputations - id else reputations + (id to reputation)
+                    }
+            }
+        }
     }
 
     // --- We had dinner ---

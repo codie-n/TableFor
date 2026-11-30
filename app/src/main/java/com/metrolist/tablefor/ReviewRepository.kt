@@ -29,6 +29,9 @@ interface ReviewRepository {
 
     /** Writes one dinner's ratings in a single batch. Returns once the server confirms, throws if it refuses. */
     suspend fun submitRatings(groupId: String, userId: String, documents: List<RatingDocument>)
+
+    /** Someone's reputation, or null while they have none. */
+    fun reputation(userId: String): Flow<Reputation?>
 }
 
 /** The Firebase implementation. With no Firebase it's signed out, and it writes nothing. */
@@ -105,6 +108,14 @@ class FirestoreReviewRepository(
             )
         }
         batch.commit().await()
+    }
+
+    override fun reputation(userId: String): Flow<Reputation?> = callbackFlow {
+        val registration = firestore?.collection("reputation")?.document(userId)
+            ?.addSnapshotListener { document, error ->
+                if (error != null) close(error) else trySend(document?.data?.let(::reputationFrom))
+            }
+        awaitClose { registration?.remove() }
     }
 
     private fun snapshots(query: Query?): Flow<QuerySnapshot> = callbackFlow {
