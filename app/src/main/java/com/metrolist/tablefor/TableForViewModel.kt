@@ -57,6 +57,9 @@ class TableForViewModel @JvmOverloads constructor(
     private var groupJob: Job? = null
     private var chatJob: Job? = null
 
+    /** Groups known to be finished, which can't become the current group again. */
+    private val finishedGroupIds = mutableSetOf<String>()
+
     init {
         generateUpcomingWeekGrid()
         initRatings()
@@ -317,7 +320,7 @@ class TableForViewModel @JvmOverloads constructor(
 
                     if (remoteGroup != null &&
                         remoteGroup.members.any { it.id == activeUserId } &&
-                        remoteGroup.status in listOf("OPEN", "FULL", "SCHEDULED")
+                        isCurrentGroup(remoteGroup, finishedGroupIds)
                     ) {
                         dinnerGroup = remoteGroup
                         listenToGroupUpdates(remoteGroup.groupId)
@@ -344,12 +347,27 @@ class TableForViewModel @JvmOverloads constructor(
             repo.getDinnerGroup(groupId)
                 .catch { /* Ignore errors */ }
                 .collect { remoteGroup ->
-                    if (remoteGroup != null) {
+                    if (remoteGroup?.status == STATUS_COMPLETED) {
+                        onGroupFinished(remoteGroup.groupId)
+                    } else if (remoteGroup != null && isCurrentGroup(remoteGroup, finishedGroupIds)) {
                         dinnerGroup = remoteGroup
                         initRatings()
                     }
                 }
         }
+    }
+
+    /** A finished group leaves the Match tab, whichever listener hears about it first. */
+    fun onGroupFinished(groupId: String) {
+        finishedGroupIds += groupId
+        if (dinnerGroup?.groupId != groupId) return
+
+        groupUpdatesJob?.cancel()
+        chatJob?.cancel()
+
+        dinnerGroup = null
+        chatMessages = emptyList()
+        memberRatings = emptyList()
     }
 
     private fun listenToChatMessages(groupId: String) {
@@ -718,6 +736,7 @@ class TableForViewModel @JvmOverloads constructor(
         chatJob?.cancel()
         groupUpdatesJob?.cancel()
 
+        finishedGroupIds.clear()
         dinnerGroup = null
         chatMessages = emptyList()
         memberRatings = emptyList()

@@ -62,6 +62,7 @@ data class NavigationItem(val title: String, val screen: Screen, val icon: Image
 
 class MainActivity : ComponentActivity() {
     private val viewModel: TableForViewModel by viewModels()
+    private val reviewViewModel: ReviewViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 if (!viewModel.isLoggedIn) {
                     AuthScreen(viewModel = viewModel)
                 } else {
-                    MainAppScaffold(viewModel = viewModel)
+                    MainAppScaffold(viewModel = viewModel, reviewViewModel = reviewViewModel)
                 }
             }
         }
@@ -88,7 +89,10 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
+fun MainAppScaffold(
+    viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel()
+) {
     val navController = rememberNavController()
     val items = listOf(
         NavigationItem("Profile", Screen.Profile, Icons.Default.Person),
@@ -177,23 +181,39 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
             composable<Screen.Match> {
                 MatchScreen(
                     viewModel = viewModel,
+                    reviewViewModel = reviewViewModel,
                     onOpenChat = {
                         navController.navigate(Screen.Chat)
                     }
                 )
             }
             composable<Screen.Chat> {
+                val exitChat = {
+                    if (!navController.popBackStack()) {
+                        navController.navigate(Screen.Match)
+                    }
+                }
+                LeaveChatWhenGroupEnds(hasGroup = viewModel.dinnerGroup != null) {
+                    // Not while another tab is already on its way in.
+                    if (navController.currentDestination?.route?.contains("Chat") == true) exitChat()
+                }
                 ChatScreen(
                     viewModel = viewModel,
-                    onExit = {
-                        if (!navController.popBackStack()) {
-                            navController.navigate(Screen.Match)
-                        }
-                    }
+                    onExit = exitChat
                 )
             }
             composable<Screen.Rate> {
                 RatingScreen(viewModel = viewModel)
+            }
+        }
+
+        // After the NavHost, so the navigation graph is set.
+        FinishDinnerEffect(reviewViewModel) { groupId ->
+            viewModel.onGroupFinished(groupId)
+            navController.navigate(Screen.Rate) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
             }
         }
     }
@@ -665,6 +685,7 @@ fun ScheduleScreen(viewModel: TableForViewModel = viewModel()) {
 @Composable
 fun MatchScreen(
     viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel(),
     onOpenChat: () -> Unit = {}
 ) {
     val group = viewModel.dinnerGroup
@@ -924,6 +945,8 @@ fun MatchScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Open Group Chat", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
+
+                        FinishDinnerButton(group, reviewViewModel)
                     }
                 }
             }
