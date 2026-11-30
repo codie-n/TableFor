@@ -591,22 +591,55 @@ class TableForViewModel @JvmOverloads constructor(
     }
 
 
+
     fun leaveGroup() {
         val repo = firebaseRepository ?: return
-        val activeUserId = currentUserId.ifEmpty { profile.id }
+        val activeUserId = currentUserId
         val currentGroup = dinnerGroup ?: return
+
+        if (isMatching) return
+
+        isMatching = true
+        matchingMessage = "Leaving dinner group..."
 
         viewModelScope.launch {
             try {
-                repo.leaveDinnerGroup(currentGroup.groupId, activeUserId)
-            } catch (e: Exception) {
-                android.util.Log.e("TableForViewModel", "Error leaving group", e)
-            } finally {
+                repo.leaveDinnerGroup(
+                    currentGroup.groupId,
+                    activeUserId
+                )
+
+                if (currentUserId != activeUserId) {
+                    return@launch
+                }
+
+                groupUpdatesJob?.cancel()
+                chatJob?.cancel()
+
                 dinnerGroup = null
                 chatMessages = emptyList()
+                memberRatings = emptyList()
+
+                matchingMessage = null
+
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "TableForViewModel",
+                    "Error leaving group",
+                    e
+                )
+
+                matchingMessage =
+                    "Failed to leave group: ${e.localizedMessage}"
+
+            } finally {
+                isMatching = false
             }
         }
     }
+
 
     private fun resetUserState() {
         profileJob?.cancel()

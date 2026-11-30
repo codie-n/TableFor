@@ -718,32 +718,73 @@ class FirebaseRepository(
         }
     }
 
-    suspend fun leaveDinnerGroup(groupId: String, userId: String) {
-        clearLocalDinnerGroup(userId)
-        val fs = firestore ?: return
-        try {
-            val docRef = fs.collection("dinner_groups").document(groupId)
-            val snapshot = docRef.get().await()
-            if (snapshot.exists()) {
-                val group = snapshot.toObject(FirestoreDinnerGroup::class.java)
-                if (group != null) {
-                    val updatedMembers = group.members.filter { it.id != userId }
-                    val updatedMemberIds = group.memberIds.filter { it != userId }
-                    if (updatedMembers.isEmpty()) {
-                        docRef.delete().await()
-                    } else {
-                        val updatedGroup = group.copy(
-                            members = updatedMembers,
-                            memberIds = updatedMemberIds
-                        )
-                        docRef.set(updatedGroup).await()
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("FirebaseRepository", "Failed to leave dinner group in Firestore", e)
+
+    suspend fun leaveDinnerGroup(
+        groupId: String,
+        userId: String
+    ) {
+        val fs = firestore
+            ?: throw IllegalStateException("Firestore is unavailable")
+
+        require(userId.isNotBlank() && userId == currentUserId) {
+            "Invalid authenticated user."
         }
+
+        val docRef = fs.collection("dinner_groups")
+            .document(groupId)
+
+        fs.runTransaction { transaction ->
+
+            val snapshot = transaction.get(docRef)
+
+            val firestoreGroup = snapshot.toObject(
+                FirestoreDinnerGroup::class.java
+            ) ?: throw IllegalStateException("Group not found.")
+
+            // The user has already left
+            if (userId !in firestoreGroup.memberIds) {
+                return@runTransaction Unit
+            }
+
+            // Remove the current user
+            val updatedMembers = firestoreGroup.members.filter {
+                it.id != userId
+            }
+
+            val updatedMemberIds = firestoreGroup.memberIds.filter {
+                it != userId
+            }
+
+            // Determine the group's new status
+            val updatedStatus = if (updatedMemberIds.isEmpty()) {
+                "CANCELLED"
+            } else {
+                "OPEN"
+            }
+
+            // Update only the necessary fields
+            transaction.update(
+                docRef,
+                mapOf(
+                    "members" to updatedMembers,
+                    "memberIds" to updatedMemberIds,
+                    "status" to updatedStatus
+                )
+            )
+
+            Unit
+
+        }.await()
+
+        // Only clear the local cache after Firestore succeeds
+        clearLocalDinnerGroup(userId)
+
+        android.util.Log.d(
+            "FirebaseRepository",
+            "Successfully left group $groupId"
+        )
     }
+
 
     // --- CHAT MESSAGES ---
     fun getChatMessages(groupId: String, activeUserId: String = currentUserId): Flow<List<ChatMessage>> = callbackFlow {
