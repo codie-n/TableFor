@@ -16,7 +16,7 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
   const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
   const {
     doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, collectionGroup, query, where,
-    writeBatch, runTransaction, serverTimestamp, Timestamp,
+    writeBatch, runTransaction, serverTimestamp, deleteField, Timestamp,
   } = require('firebase/firestore');
 
   let env;
@@ -53,6 +53,18 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
     ...group(memberIds, 'COMPLETED'), completedAt: Timestamp.now(), completedBy: by,
   });
   const finish = (uid) => ({ status: 'COMPLETED', completedAt: serverTimestamp(), completedBy: uid });
+  const laterSlot = { ...slot, timeSlot: '8:00 PM' };
+  /** What the app writes when `uid` joins a group of `ids`, with some of it changed. */
+  const join = (uid, ids, changes = {}) => ({
+    memberIds: [...ids, uid], members: [...ids, uid].map(member), status: ids.length >= 5 ? 'FULL' : 'OPEN',
+    sharedAvailability: [slot], ...changes,
+  });
+  /** What the app writes when `uid` leaves a group of `ids`, with some of it changed. */
+  const leave = (uid, ids, changes = {}) => {
+    const rest = ids.filter((id) => id !== uid);
+    return { memberIds: rest, members: rest.map(member), status: rest.length > 0 ? 'OPEN' : 'CANCELLED', ...changes };
+  };
+  const update = (uid, change) => updateDoc(doc(as(uid), 'dinner_groups/g'), change);
 
   const ratingPath = (from, to, groupId = 'g') => `dinner_groups/${groupId}/ratings/${groupId}_${from}_${to}`;
   const rating = (from, to, changes = {}) => ({
@@ -98,7 +110,7 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
       });
     }
 
-    for (const status of ['OPEN', 'FULL', 'SCHEDULED']) {
+    for (const status of ['OPEN', 'FULL']) {
       test(`leave: from a group that's ${status}, which reopens it`, async () => {
         await seed({ 'dinner_groups/g': group(['a', 'b'], status) });
         const db = as('a');
@@ -110,6 +122,11 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
       });
     }
 
+    test("leave: from a group that's SCHEDULED is refused", async () => {
+      await seed({ 'dinner_groups/g': group(['a', 'b'], 'SCHEDULED') });
+      await assertFails(update('a', leave('a', ['a', 'b'])));
+    });
+
     test('leave: as the last member, which cancels the group', async () => {
       await seed({ 'dinner_groups/g': group(['a']) });
       await assertSucceeds(
@@ -119,7 +136,8 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
     test('signed out, nobody can create or update a group', async () => {
       await seed({ 'dinner_groups/g': group(['a']) });
       await assertFails(setDoc(doc(signedOut(), 'dinner_groups/new'), group(['a'])));
-      await assertFails(updateDoc(doc(signedOut(), 'dinner_groups/g'), { memberIds: ['a', 'x'] }));
+      await assertFails(updateDoc(doc(signedOut(), 'dinner_groups/g'), join('x', ['a'])));
+      await assertFails(updateDoc(doc(signedOut(), 'dinner_groups/g'), leave('a', ['a'])));
     });
 
     test('nobody can delete a group', async () => {
@@ -130,23 +148,261 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
   });
 
   describe('a new group', () => {
+    const create = (data) => setDoc(doc(as('a'), 'dinner_groups/new'), data);
+
     for (const status of ['FULL', 'SCHEDULED', 'COMPLETED', 'CANCELLED', '']) {
-      test(`can't start as "${status}"`, () =>
-        assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), group(['a', 'b'], status))));
+      test(`can't start as "${status}"`, () => assertFails(create(group(['a'], status))));
     }
 
     test("can't start finished, even with everything a finish sets", () =>
-      assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), { ...group(['a', 'b']), ...finish('a') })));
+      assertFails(create({ ...group(['a']), ...finish('a') })));
 
-    test('has to list its creator', async () => {
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), group(['b'])));
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), group([])));
+    test('has to have a status', () => assertFails(create(without(group(['a']), 'status'))));
+
+    test('has to list its creator, and nobody else', async () => {
+      for (const memberIds of [['b'], [], ['a', 'b'], ['b', 'a'], ['a', 'a'], { a: true }, 'a', null]) {
+        await assertFails(create({ ...group(['a']), memberIds }));
+      }
+      await assertFails(create(without(group(['a']), 'memberIds')));
+      await assertFails(create(group(['a', 'b'])));
     });
 
-    test('has to have a status, and a list of members', async () => {
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), without(group(['a']), 'status')));
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), without(group(['a']), 'memberIds')));
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/new'), { ...group(['a']), memberIds: { a: true } }));
+    test('has to have one member entry, for its creator', async () => {
+      const entries = [[], [member('b')], [member('a'), member('b')], [member('b'), member('a')], ['a'], 'a', null];
+      for (const members of entries) await assertFails(create({ ...group(['a']), members }));
+      await assertFails(create({ ...group(['a']), members: { 0: member('a') } }));
+      await assertFails(create(without(group(['a']), 'members')));
+    });
+
+    test('has to have 1 to 100 shared times', async () => {
+      const times = (count) => Array.from({ length: count }, (_, i) => ({ ...slot, timeSlot: `Time ${i}` }));
+      for (const count of [1, 77, 100]) {
+        const at = doc(as('a'), `dinner_groups/new${count}`);
+        await assertSucceeds(setDoc(at, { ...group(['a']), sharedAvailability: times(count) }));
+      }
+      for (const sharedAvailability of [[], times(101), { 0: slot }, 'any', null]) {
+        await assertFails(create({ ...group(['a']), sharedAvailability }));
+      }
+      await assertFails(create(without(group(['a']), 'sharedAvailability')));
+    });
+  });
+
+  describe('joining a group', () => {
+    const open = (changes = {}) => seed({ 'dinner_groups/g': { ...group(['a', 'b']), ...changes } });
+
+    test('keeps the shared times, or narrows them', async () => {
+      const both = { sharedAvailability: [slot, laterSlot] };
+      await open(both);
+      await assertSucceeds(update('x', join('x', ['a', 'b'], both)));
+      await assertSucceeds(update('y', join('y', ['a', 'b', 'x'], { sharedAvailability: [laterSlot] })));
+    });
+
+    test("can't empty, widen or change the shared times", async () => {
+      await open();
+      for (const sharedAvailability of [
+        [], [slot, laterSlot], [laterSlot], [{ ...slot, isAvailable: false }], { 0: slot }, 'any', null, deleteField(),
+      ]) {
+        await assertFails(update('x', join('x', ['a', 'b'], { sharedAvailability })));
+      }
+    });
+
+    test('adds the caller, and nobody else', async () => {
+      await open();
+      for (const memberIds of [
+        ['a', 'b'], ['a', 'b', 'y'], ['a', 'b', 'x', 'y'], ['a', 'x'], ['a', 'x', 'y'], ['a', 'x', 'x'], ['x'],
+        'abx', null, deleteField(),
+      ]) {
+        const ids = Array.isArray(memberIds) ? memberIds : ['a', 'b', 'x'];
+        await assertFails(update('x', join('x', ['a', 'b'], { memberIds, members: ids.map(member) })));
+      }
+    });
+
+    test('has a member entry for each ID', async () => {
+      await open();
+      for (const ids of [['a', 'b'], ['a', 'b', 'x', 'y'], []]) {
+        await assertFails(update('x', join('x', ['a', 'b'], { members: ids.map(member) })));
+      }
+      await assertFails(update('x', join('x', ['a', 'b'], { members: deleteField() })));
+    });
+
+    test("isn't for someone already in it", async () => {
+      await open();
+      await assertFails(update('a', join('a', ['a', 'b'])));
+    });
+
+    for (const status of ['FULL', 'SCHEDULED', 'CANCELLED', 'COMPLETED', '']) {
+      test(`is refused when it's "${status}"`, async () => {
+        await open({ status });
+        await assertFails(update('x', join('x', ['a', 'b'])));
+      });
+    }
+
+    test('is refused when it has no status', async () => {
+      await seed({ 'dinner_groups/g': without(group(['a', 'b']), 'status') });
+      await assertFails(update('x', join('x', ['a', 'b'])));
+    });
+
+    test('is refused when it has six members, even if it says OPEN', async () => {
+      const six = ['a', 'b', 'c', 'd', 'e', 'f'];
+      await seed({ 'dinner_groups/g': group(six) });
+      for (const status of ['OPEN', 'FULL']) await assertFails(update('x', join('x', six, { status })));
+    });
+
+    test('makes it FULL as the sixth member, and only then', async () => {
+      const five = ['a', 'b', 'c', 'd', 'e'];
+      await open();
+      for (const status of ['FULL', 'SCHEDULED', 'CANCELLED', 'COMPLETED', '', deleteField()]) {
+        await assertFails(update('x', join('x', ['a', 'b'], { status })));
+      }
+      await seed({ 'dinner_groups/g': group(five) });
+      for (const status of ['OPEN', 'SCHEDULED', 'CANCELLED', 'COMPLETED', deleteField()]) {
+        await assertFails(update('x', join('x', five, { status })));
+      }
+      await assertSucceeds(update('x', join('x', five)));
+    });
+
+    for (const [field, value] of Object.entries({
+      restaurantName: 'Elsewhere', timeString: 'Tonight', cuisine: 'Thai', address: '1 Road',
+      createdAt: Timestamp.fromMillis(0), completedBy: 'x', extra: 1,
+    })) {
+      test(`can't change ${field} too`, async () => {
+        await open();
+        await assertFails(update('x', join('x', ['a', 'b'], { [field]: value })));
+      });
+    }
+  });
+
+  describe('leaving a group', () => {
+    const three = ['a', 'b', 'c'];
+    const open = (changes = {}) => seed({ 'dinner_groups/g': { ...group(three), ...changes } });
+
+    for (const who of three) {
+      test(`removes the caller, as member ${three.indexOf(who) + 1} of 3`, async () => {
+        await open();
+        await assertSucceeds(update(who, leave(who, three)));
+      });
+    }
+
+    test('reopens a full group of six', async () => {
+      const six = [...three, 'd', 'e', 'f'];
+      await seed({ 'dinner_groups/g': group(six, 'FULL') });
+      await assertSucceeds(update('d', leave('d', six)));
+    });
+
+    test('removes nobody else', async () => {
+      await open();
+      for (const ids of [['a', 'c'], ['a', 'b'], ['b'], ['c'], [], ['b', 'c', 'x'], ['x', 'b'], ['c', 'b'], three]) {
+        const status = ids.length > 0 ? 'OPEN' : 'CANCELLED';
+        await assertFails(update('a', { memberIds: ids, members: ids.map(member), status }));
+      }
+      await assertFails(update('a', leave('a', three, { memberIds: deleteField() })));
+    });
+
+    test("isn't for someone who isn't in it", async () => {
+      await open();
+      await assertFails(update('x', leave('a', three)));
+      await open({ status: 'FULL' });
+      await assertFails(update('x', leave('x', three)));
+      await assertFails(update('x', { status: 'OPEN' }));
+    });
+
+    test("keeps as many member entries as IDs, and doesn't change one", async () => {
+      await open();
+      for (const members of [
+        [], [member('b')], three.map(member), [member('b'), { ...member('c'), name: 'Changed' }],
+        [member('b'), member('x')], 'bc', null, deleteField(),
+      ]) {
+        await assertFails(update('a', leave('a', three, { members })));
+      }
+    });
+
+    test('reopens it, or cancels it when nobody is left', async () => {
+      await open();
+      for (const status of ['FULL', 'SCHEDULED', 'CANCELLED', 'COMPLETED', '', deleteField()]) {
+        await assertFails(update('a', leave('a', three, { status })));
+      }
+      await seed({ 'dinner_groups/g': group(['a']) });
+      for (const status of ['OPEN', 'FULL', 'SCHEDULED', 'COMPLETED', deleteField()]) {
+        await assertFails(update('a', leave('a', ['a'], { status })));
+      }
+    });
+
+    for (const status of ['SCHEDULED', 'CANCELLED', 'COMPLETED', '']) {
+      test(`is refused when it's "${status}"`, async () => {
+        await open({ status });
+        await assertFails(update('a', leave('a', three)));
+      });
+    }
+
+    test('is refused when it has no status', async () => {
+      await seed({ 'dinner_groups/g': without(group(three), 'status') });
+      await assertFails(update('a', leave('a', three)));
+    });
+
+    for (const [field, value] of Object.entries({
+      restaurantName: 'Elsewhere', timeString: 'Tonight', sharedAvailability: [laterSlot],
+      createdAt: Timestamp.fromMillis(0), extra: 1,
+    })) {
+      test(`can't change ${field} too`, async () => {
+        await open();
+        await assertFails(update('a', leave('a', three, { [field]: value })));
+      });
+    }
+  });
+
+  describe('an open group', () => {
+    for (const [who, uid] of [['a member', 'a'], ["someone who isn't in it", 'x']]) {
+      test(`can't have someone else added or removed by ${who}`, async () => {
+        await seed({ 'dinner_groups/g': group(['a', 'b']) });
+        await assertFails(update(uid, join('y', ['a', 'b'])));
+        await assertFails(update(uid, leave('b', ['a', 'b'])));
+        await assertFails(update(uid, { memberIds: ['a', 'b', 'y'] }));
+        await assertFails(update(uid, { memberIds: ['a'] }));
+        await assertFails(update(uid, { memberIds: [], members: [], status: 'CANCELLED' }));
+      });
+
+      for (const [field, value] of Object.entries({
+        restaurantName: 'Elsewhere', cuisine: 'Thai', neighborhood: 'Here', address: '1 Road', timeString: 'Tonight',
+        members: [{ ...member('a'), name: 'Changed' }, member('b')], sharedAvailability: [laterSlot],
+        createdAt: Timestamp.fromMillis(0), completedBy: 'a', extra: 1,
+      })) {
+        test(`can't have its ${field} changed by ${who}`, async () => {
+          await seed({ 'dinner_groups/g': group(['a', 'b']) });
+          await assertFails(update(uid, { [field]: value }));
+        });
+      }
+
+      for (const status of ['FULL', 'SCHEDULED', 'CANCELLED', 'COMPLETED', '']) {
+        test(`can't be made "${status}" by ${who}`, async () => {
+          await seed({ 'dinner_groups/g': group(['a', 'b']) });
+          await assertFails(update(uid, { status }));
+        });
+      }
+
+      test(`can't be replaced by ${who}`, async () => {
+        await seed({ 'dinner_groups/g': group(['a', 'b']) });
+        await assertFails(setDoc(doc(as(uid), 'dinner_groups/g'), group([uid])));
+      });
+    }
+  });
+
+  describe('staging a dinner with a stranger (O5)', () => {
+    test("is refused, whether they're in the group from the start or added later", async () => {
+      await assertFails(setDoc(doc(as('a'), 'dinner_groups/g'), group(['a', 'x'])));
+      await assertFails(setDoc(doc(as('a'), 'dinner_groups/g'), { ...group(['a']), memberIds: ['a', 'x'] }));
+      await assertSucceeds(setDoc(doc(as('a'), 'dinner_groups/g'), group(['a'])));
+      await assertFails(update('a', join('x', ['a'])));
+      await assertFails(update('a', { memberIds: ['a', 'x'] }));
+      await assertFails(update('a', { ...finish('a'), memberIds: ['a', 'x'] }));
+      await assertFails(update('a', finish('a')));
+      await assertFails(setDoc(doc(as('a'), ratingPath('a', 'x')), rating('a', 'x')));
+    });
+
+    test('works for a dinner they joined themselves', async () => {
+      await assertSucceeds(setDoc(doc(as('a'), 'dinner_groups/g'), group(['a'])));
+      await assertSucceeds(update('b', join('b', ['a'])));
+      await assertSucceeds(update('a', finish('a')));
+      await assertSucceeds(setDoc(doc(as('a'), ratingPath('a', 'b')), rating('a', 'b')));
     });
   });
 
@@ -163,6 +419,26 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
       });
     }
 
+    for (const status of ['CANCELLED', 'COMPLETED', '', 'DONE', null]) {
+      test(`a group whose status is ${JSON.stringify(status)} can't be finished (O8)`, async () => {
+        await seed({ 'dinner_groups/g': group(['a', 'b'], status) });
+        await assertFails(update('a', finish('a')));
+      });
+    }
+
+    test("a group with no status can't be finished (O8)", async () => {
+      await seed({ 'dinner_groups/g': without(group(['a', 'b']), 'status') });
+      await assertFails(update('a', finish('a')));
+    });
+
+    test('has to make it COMPLETED', async () => {
+      await seed({ 'dinner_groups/g': group(['a', 'b']) });
+      for (const status of ['OPEN', 'FULL', 'SCHEDULED', 'CANCELLED', '', deleteField()]) {
+        await assertFails(update('a', { ...finish('a'), status }));
+      }
+      await assertFails(update('a', without(finish('a'), 'status')));
+    });
+
     test("someone who isn't a member can't", async () => {
       await seed({ 'dinner_groups/g': group(['a', 'b']) });
       await assertFails(updateDoc(doc(as('x'), 'dinner_groups/g'), finish('x')));
@@ -172,6 +448,7 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
     test("nobody can join and finish in one write", async () => {
       await seed({ 'dinner_groups/g': group(['a', 'b']) });
       await assertFails(updateDoc(doc(as('x'), 'dinner_groups/g'), { ...finish('x'), memberIds: ['a', 'b', 'x'] }));
+      await assertFails(update('x', { ...join('x', ['a', 'b']), ...finish('x') }));
     });
 
     test("a group of one can't be finished, nor one listing the same member twice", async () => {
@@ -209,25 +486,33 @@ describe('firestore.rules', { skip: emulator ? false : 'needs the Firestore emul
     });
   });
 
-  describe('a finished group', () => {
-    for (const [what, change] of Object.entries({
-      'reopened': { status: 'OPEN' },
-      'left': { status: 'OPEN', memberIds: ['b'], members: [] },
-      'joined': { memberIds: ['a', 'b', 'a2'] },
-      'renamed': { restaurantName: 'Elsewhere' },
-      'finished again': finish('a'),
-      'given a new field': { extra: 1 },
-    })) {
-      test(`can't be ${what}`, async () => {
-        await seed({ 'dinner_groups/g': finished(['a', 'b']) });
-        await assertFails(updateDoc(doc(as('a'), 'dinner_groups/g'), change));
-      });
-    }
+  for (const [status, data] of [['COMPLETED', finished(['a', 'b'])], ['CANCELLED', group(['a', 'b'], 'CANCELLED')]]) {
+    describe(`a ${status} group`, () => {
+      for (const [what, uid, change] of [
+        ['reopened', 'a', { status: 'OPEN' }],
+        ['left', 'a', leave('a', ['a', 'b'])],
+        ['joined', 'x', join('x', ['a', 'b'])],
+        ['renamed', 'a', { restaurantName: 'Elsewhere' }],
+        ['finished again', 'a', finish('a')],
+        ['given a new field', 'a', { extra: 1 }],
+      ]) {
+        test(`can't be ${what}`, async () => {
+          await seed({ 'dinner_groups/g': data });
+          await assertFails(update(uid, change));
+        });
+      }
 
-    test("can't be replaced", async () => {
-      await seed({ 'dinner_groups/g': finished(['a', 'b']) });
-      await assertFails(setDoc(doc(as('a'), 'dinner_groups/g'), group(['a'])));
+      test("can't be replaced", async () => {
+        await seed({ 'dinner_groups/g': data });
+        await assertFails(setDoc(doc(as('a'), 'dinner_groups/g'), group(['a'])));
+      });
     });
+  }
+
+  test('a group everyone has left stays empty', async () => {
+    await seed({ 'dinner_groups/g': group([], 'CANCELLED') });
+    await assertFails(update('a', join('a', [])));
+    await assertFails(update('a', { status: 'OPEN' }));
   });
 
   describe('a rating', () => {
