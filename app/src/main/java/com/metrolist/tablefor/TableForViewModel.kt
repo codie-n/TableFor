@@ -48,18 +48,17 @@ class TableForViewModel @JvmOverloads constructor(
     var chatMessages by mutableStateOf<List<ChatMessage>>(emptyList())
         private set
 
-    var memberRatings by mutableStateOf<List<MemberRating>>(emptyList())
-        private set
-
     private var lastLocalScheduleChangeTime = 0L
     private var profileJob: Job? = null
     private var availabilityJob: Job? = null
     private var groupJob: Job? = null
     private var chatJob: Job? = null
 
+    /** Groups known to be finished, which can't become the current group again. */
+    private val finishedGroupIds = mutableSetOf<String>()
+
     init {
         generateUpcomingWeekGrid()
-        initRatings()
         observeAuthState()
         ensureAuthOnStartup()
         viewModelScope.launch {
@@ -231,21 +230,6 @@ class TableForViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun seedFirebaseData() {
-        val repo = firebaseRepository ?: return
-        viewModelScope.launch {
-            try {
-                repo.seedInitialData(
-                    profile = profile,
-                    availabilityGrid = availabilityGrid,
-                    dinnerGroup = dinnerGroup,
-                    chatMessages = chatMessages,
-                    memberRatings = memberRatings
-                )
-            } catch (_: Exception) {}
-        }
-    }
-
     private fun listenToFirebaseData() {
         val repo = firebaseRepository ?: return
         val activeUserId = currentUserId.ifEmpty { return }
@@ -317,19 +301,17 @@ class TableForViewModel @JvmOverloads constructor(
 
                     if (remoteGroup != null &&
                         remoteGroup.members.any { it.id == activeUserId } &&
-                        remoteGroup.status in listOf("OPEN", "FULL", "SCHEDULED")
+                        isCurrentGroup(remoteGroup, finishedGroupIds)
                     ) {
                         dinnerGroup = remoteGroup
                         listenToGroupUpdates(remoteGroup.groupId)
                         listenToChatMessages(remoteGroup.groupId)
-                        initRatings()
                     } else {
                         groupUpdatesJob?.cancel()
                         chatJob?.cancel()
 
                         dinnerGroup = null
                         chatMessages = emptyList()
-                        memberRatings = emptyList()
                     }
                 }
         }
@@ -344,12 +326,25 @@ class TableForViewModel @JvmOverloads constructor(
             repo.getDinnerGroup(groupId)
                 .catch { /* Ignore errors */ }
                 .collect { remoteGroup ->
-                    if (remoteGroup != null) {
+                    if (remoteGroup?.status == STATUS_COMPLETED) {
+                        onGroupFinished(remoteGroup.groupId)
+                    } else if (remoteGroup != null && isCurrentGroup(remoteGroup, finishedGroupIds)) {
                         dinnerGroup = remoteGroup
-                        initRatings()
                     }
                 }
         }
+    }
+
+    /** A finished group leaves the Match tab, whichever listener hears about it first. */
+    fun onGroupFinished(groupId: String) {
+        finishedGroupIds += groupId
+        if (dinnerGroup?.groupId != groupId) return
+
+        groupUpdatesJob?.cancel()
+        chatJob?.cancel()
+
+        dinnerGroup = null
+        chatMessages = emptyList()
     }
 
     private fun listenToChatMessages(groupId: String) {
@@ -421,14 +416,6 @@ class TableForViewModel @JvmOverloads constructor(
 
     private fun generateUpcomingWeekGrid() {
         availabilityGrid = buildUpcomingWeekGrid()
-    }
-
-    private fun initRatings() {
-        dinnerGroup?.let { group ->
-            memberRatings = group.members.filter { it.id != "1" }.map { member ->
-                MemberRating(memberId = member.id, memberName = member.name)
-            }
-        }
     }
 
     fun updateProfile(newProfile: UserProfile) {
@@ -537,27 +524,6 @@ class TableForViewModel @JvmOverloads constructor(
         }
     }
 
-    fun updateRating(memberId: String, punctuality: Int, friendliness: Int, reliability: Int, notes: String) {
-        val updatedRatings = memberRatings.map { rating ->
-            if (rating.memberId == memberId) {
-                rating.copy(punctuality = punctuality, friendliness = friendliness, reliability = reliability, notes = notes)
-            } else {
-                rating
-            }
-        }
-        memberRatings = updatedRatings
-
-        val targetRating = updatedRatings.find { it.memberId == memberId } ?: return
-        val groupId = dinnerGroup?.groupId ?: return
-        firebaseRepository?.let { repo ->
-            viewModelScope.launch {
-                try {
-                    repo.submitRating(groupId = groupId, rating = targetRating)
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
 
     fun startMatching() {
         val repo = firebaseRepository ?: return
@@ -638,8 +604,6 @@ class TableForViewModel @JvmOverloads constructor(
                 listenToGroupUpdates(finalGroup.groupId)
                 listenToChatMessages(finalGroup.groupId)
 
-                initRatings()
-
                 matchingMessage = null
 
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -688,7 +652,6 @@ class TableForViewModel @JvmOverloads constructor(
 
                 dinnerGroup = null
                 chatMessages = emptyList()
-                memberRatings = emptyList()
 
                 matchingMessage = null
 
@@ -718,9 +681,9 @@ class TableForViewModel @JvmOverloads constructor(
         chatJob?.cancel()
         groupUpdatesJob?.cancel()
 
+        finishedGroupIds.clear()
         dinnerGroup = null
         chatMessages = emptyList()
-        memberRatings = emptyList()
 
         isMatching = false
         matchingMessage = null

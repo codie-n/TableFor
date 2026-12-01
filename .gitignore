@@ -29,5 +29,12 @@ render.experimental.xml
 # Google Services (e.g. APIs or Firebase)
 google-services.json
 
+# Firebase service account keys
+scripts/serviceAccountKey.json
+serviceAccountKey*.json
+
+# Node
+node_modules/
+
 # Android Profiling
 *.hprof

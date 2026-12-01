@@ -62,6 +62,7 @@ data class NavigationItem(val title: String, val screen: Screen, val icon: Image
 
 class MainActivity : ComponentActivity() {
     private val viewModel: TableForViewModel by viewModels()
+    private val reviewViewModel: ReviewViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 if (!viewModel.isLoggedIn) {
                     AuthScreen(viewModel = viewModel)
                 } else {
-                    MainAppScaffold(viewModel = viewModel)
+                    MainAppScaffold(viewModel = viewModel, reviewViewModel = reviewViewModel)
                 }
             }
         }
@@ -88,8 +89,16 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
+fun MainAppScaffold(
+    viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel()
+) {
     val navController = rememberNavController()
+
+    // Your score and your group's, for Profile and Match. Again after a change of user, which clears them.
+    val scoreIds = viewModel.dinnerGroup?.members.orEmpty().map { it.id }.toSet() + reviewViewModel.userId.orEmpty()
+    LaunchedEffect(reviewViewModel.userId, scoreIds) { reviewViewModel.followReputations(scoreIds) }
+
     val items = listOf(
         NavigationItem("Profile", Screen.Profile, Icons.Default.Person),
         NavigationItem("Schedule", Screen.Schedule, Icons.Default.DateRange),
@@ -142,7 +151,13 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
                 items.forEach { item ->
                     val selected = currentDestination?.contains(item.screen::class.simpleName ?: "") == true
                     NavigationBarItem(
-                        icon = { Icon(item.icon, contentDescription = item.title) },
+                        icon = {
+                            if (item.screen == Screen.Rate) {
+                                RateTabIcon(item, showDot = reviewViewModel.hasDinnersToRate)
+                            } else {
+                                Icon(item.icon, contentDescription = item.title)
+                            }
+                        },
                         label = { Text(item.title) },
                         selected = selected,
                         onClick = {
@@ -169,7 +184,7 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
             popExitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
             composable<Screen.Profile> {
-                ProfileScreen(viewModel = viewModel)
+                ProfileScreen(viewModel = viewModel, reviewViewModel = reviewViewModel)
             }
             composable<Screen.Schedule> {
                 ScheduleScreen(viewModel = viewModel)
@@ -177,23 +192,39 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
             composable<Screen.Match> {
                 MatchScreen(
                     viewModel = viewModel,
+                    reviewViewModel = reviewViewModel,
                     onOpenChat = {
                         navController.navigate(Screen.Chat)
                     }
                 )
             }
             composable<Screen.Chat> {
+                val exitChat = {
+                    if (!navController.popBackStack()) {
+                        navController.navigate(Screen.Match)
+                    }
+                }
+                LeaveChatWhenFinished(viewModel.dinnerGroup?.groupId, reviewViewModel.dinners) {
+                    // Not while another tab is already on its way in.
+                    if (navController.currentDestination?.route?.contains("Chat") == true) exitChat()
+                }
                 ChatScreen(
                     viewModel = viewModel,
-                    onExit = {
-                        if (!navController.popBackStack()) {
-                            navController.navigate(Screen.Match)
-                        }
-                    }
+                    onExit = exitChat
                 )
             }
             composable<Screen.Rate> {
-                RatingScreen(viewModel = viewModel)
+                ReviewScreen(viewModel = reviewViewModel)
+            }
+        }
+
+        // After the NavHost, so the navigation graph is set.
+        FinishDinnerEffect(reviewViewModel) { groupId ->
+            viewModel.onGroupFinished(groupId)
+            navController.navigate(Screen.Rate) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
             }
         }
     }
@@ -203,7 +234,10 @@ fun MainAppScaffold(viewModel: TableForViewModel = viewModel()) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileScreen(viewModel: TableForViewModel = viewModel()) {
+fun ProfileScreen(
+    viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel()
+) {
     val profile = viewModel.profile
     var name by remember { mutableStateOf(profile.name) }
     var bio by remember { mutableStateOf(profile.bio) }
@@ -251,12 +285,7 @@ fun ProfileScreen(viewModel: TableForViewModel = viewModel()) {
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        "Trust Score: ${profile.trustRating} ★ (${profile.totalRatings} dinners)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    TrustScore(reviewViewModel.reputations[reviewViewModel.userId])
                 }
             }
         }
@@ -665,6 +694,7 @@ fun ScheduleScreen(viewModel: TableForViewModel = viewModel()) {
 @Composable
 fun MatchScreen(
     viewModel: TableForViewModel = viewModel(),
+    reviewViewModel: ReviewViewModel = viewModel(),
     onOpenChat: () -> Unit = {}
 ) {
     val group = viewModel.dinnerGroup
@@ -924,6 +954,8 @@ fun MatchScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Open Group Chat", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
+
+                        FinishDinnerButton(group, reviewViewModel)
                     }
                 }
             }
@@ -972,19 +1004,7 @@ fun MatchScreen(
                                 Text("${member.role} • Diet: $displayDiet", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFFFB300).copy(alpha = 0.15f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("${member.rating}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF8D6E63))
-                            }
-                        }
+                        MemberScoreBadge(reviewViewModel.reputations[member.id])
                     }
                 }
             }
@@ -1189,105 +1209,6 @@ fun ChatScreen(
     }
 }
 
-@Composable
-fun RatingScreen(viewModel: TableForViewModel = viewModel()) {
-    val ratings = viewModel.memberRatings
-    var submitted by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Rate Dinner Companions", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Rate your dinner companions to maintain a friendly, reliable community.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                }
-            }
-        }
-
-        items(ratings) { rating ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(rating.memberName.take(1), fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(rating.memberName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    RatingSliderRow(label = "Punctuality", score = rating.punctuality) { newScore ->
-                        viewModel.updateRating(rating.memberId, newScore, rating.friendliness, rating.reliability, rating.notes)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RatingSliderRow(label = "Friendliness", score = rating.friendliness) { newScore ->
-                        viewModel.updateRating(rating.memberId, rating.punctuality, newScore, rating.reliability, rating.notes)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    RatingSliderRow(label = "Reliability", score = rating.reliability) { newScore ->
-                        viewModel.updateRating(rating.memberId, rating.punctuality, rating.friendliness, newScore, rating.notes)
-                    }
-                }
-            }
-        }
-
-        item {
-            Button(
-                onClick = { submitted = true },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) {
-                Text("Submit Ratings", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
-            if (submitted) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text("Thank you! Ratings submitted successfully.", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(32.dp))
-        }
-    }
-}
-
-@Composable
-fun RatingSliderRow(label: String, score: Int, onScoreChanged: (Int) -> Unit) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, fontSize = 14.sp)
-            Text("$score / 5", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
-        }
-        Slider(
-            value = score.toFloat(),
-            onValueChange = { onScoreChanged(it.toInt().coerceIn(1, 5)) },
-            valueRange = 1f..5f,
-            steps = 3
-        )
-    }
-}
-
 
 @Preview(name = "Main App Scaffold", showBackground = true, showSystemUi = true)
 @Composable
@@ -1335,13 +1256,5 @@ fun MatchScreenPreview() {
 fun ChatScreenPreview() {
     MaterialTheme {
         ChatScreen(onExit = {})
-    }
-}
-
-@Preview(name = "Rating Screen", showBackground = true)
-@Composable
-fun RatingScreenPreview() {
-    MaterialTheme {
-        RatingScreen()
     }
 }

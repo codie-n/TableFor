@@ -44,10 +44,69 @@ service cloud.firestore {
     }
 
     // --- DINNER GROUPS COLLECTION ---
-    // Authenticated users can read, create, and update dinner groups
+    // Anyone signed in can read groups. A new group is OPEN, with only its creator in it.
+    // An update is matching's join or leave, or "We had dinner". A COMPLETED or CANCELLED group can't change.
+    // The join and leave rules are the ones that were live in the Firebase console on 2026-11-30, and weren't in the repo.
     match /dinner_groups/{groupId} {
-      allow read, create, update: if isAuthenticated();
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.members is list
+        && request.resource.data.members.size() == 1
+        && request.resource.data.members[0].id == request.auth.uid
+        && request.resource.data.status == 'OPEN'
+        && request.resource.data.sharedAvailability is list
+        && request.resource.data.sharedAvailability.size() > 0
+        && request.resource.data.sharedAvailability.size() <= 100;
+      allow update: if isAuthenticated()
+        && (canJoinGroup() || canLeaveGroup() || isFinishedByMember());
       allow delete: if false;
+
+      // Join: you add only yourself to an OPEN group of fewer than 6, and its shared times can only narrow
+      function canJoinGroup() {
+        return resource.data.status == 'OPEN'
+          && !(request.auth.uid in resource.data.memberIds)
+          && request.auth.uid in request.resource.data.memberIds
+          && request.resource.data.memberIds.hasAll(resource.data.memberIds)
+          && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+          && request.resource.data.memberIds.size() <= 6
+          && request.resource.data.members.size() == request.resource.data.memberIds.size()
+          && request.resource.data.sharedAvailability is list
+          && request.resource.data.sharedAvailability.size() > 0
+          && resource.data.sharedAvailability.hasAll(request.resource.data.sharedAvailability)
+          && ((request.resource.data.memberIds.size() < 6 && request.resource.data.status == 'OPEN')
+            || (request.resource.data.memberIds.size() == 6 && request.resource.data.status == 'FULL'))
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['memberIds', 'members', 'sharedAvailability', 'status']);
+      }
+
+      // Leave: you remove only yourself; the group reopens, or is CANCELLED when nobody is left
+      function canLeaveGroup() {
+        return resource.data.status in ['OPEN', 'FULL']
+          && request.auth.uid in resource.data.memberIds
+          && !(request.auth.uid in request.resource.data.memberIds)
+          && request.resource.data.memberIds == resource.data.memberIds.removeAll([request.auth.uid])
+          && request.resource.data.members is list
+          && resource.data.members.hasAll(request.resource.data.members)
+          && request.resource.data.members.size() == request.resource.data.memberIds.size()
+          && ((request.resource.data.memberIds.size() == 0 && request.resource.data.status == 'CANCELLED')
+            || (request.resource.data.memberIds.size() > 0 && request.resource.data.status == 'OPEN'))
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['memberIds', 'members', 'status']);
+      }
+
+      // "We had dinner": a member of a group of two or more sets these three fields and nothing else
+      function isFinishedByMember() {
+        return resource.data.get('status', '') in ['OPEN', 'FULL', 'SCHEDULED']
+          && request.resource.data.status == 'COMPLETED'
+          && resource.data.memberIds is list
+          && request.auth.uid in resource.data.memberIds
+          && resource.data.memberIds.toSet().size() >= 2
+          && request.resource.data.completedBy == request.auth.uid
+          && request.resource.data.completedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'completedAt', 'completedBy']);
+      }
 
       // --- GROUP CHAT MESSAGES SUBCOLLECTION ---
       // Strictly members of the dinner group can read and post chat messages
@@ -61,19 +120,58 @@ service cloud.firestore {
       }
 
       // --- POST-DINNER RATINGS SUBCOLLECTION ---
-      // Members can submit and view member ratings for their dinner group
+      // After a dinner is finished, its members rate each other. You can read only the ratings you wrote.
       match /ratings/{ratingId} {
-        allow read: if isGroupMember(groupId);
-        allow create, update: if isGroupMember(groupId)
-          && request.resource.data.raterUserId == request.auth.uid
-          && request.resource.data.punctuality is int
-          && request.resource.data.punctuality >= 1 && request.resource.data.punctuality <= 5
-          && request.resource.data.friendliness is int
-          && request.resource.data.friendliness >= 1 && request.resource.data.friendliness <= 5
-          && request.resource.data.reliability is int
-          && request.resource.data.reliability >= 1 && request.resource.data.reliability <= 5;
+        allow read: if isAuthenticated() && resource.data.raterUserId == request.auth.uid;
+        allow create, update: if isAuthenticated()
+          && isRatingOfAnotherMember(request.resource.data)
+          && hasScoresOrNoShow(request.resource.data)
+          && hasOnlyRatingFields(request.resource.data);
         allow delete: if false;
+
+        function isRatingOfAnotherMember(rating) {
+          let group = get(/databases/$(database)/documents/dinner_groups/$(groupId)).data;
+          return group.status == 'COMPLETED'
+            && request.auth.uid in group.memberIds
+            && rating.targetUserId in group.memberIds
+            && rating.targetUserId != request.auth.uid
+            && rating.raterUserId == request.auth.uid
+            && rating.groupId == groupId
+            && ratingId == groupId + '_' + rating.raterUserId + '_' + rating.targetUserId;
+        }
+
+        function isScore(score) {
+          return score is int && score >= 1 && score <= 5;
+        }
+
+        function hasScoresOrNoShow(rating) {
+          return (rating.noShow == false
+              && isScore(rating.punctuality)
+              && isScore(rating.friendliness)
+              && isScore(rating.reliability))
+            || (rating.noShow == true
+              && rating.punctuality == null
+              && rating.friendliness == null
+              && rating.reliability == null);
+        }
+
+        function hasOnlyRatingFields(rating) {
+          return rating.keys().hasOnly(['groupId', 'raterUserId', 'targetUserId', 'memberName', 'noShow',
+              'punctuality', 'friendliness', 'reliability', 'notes', 'submittedAt'])
+            && rating.notes is string
+            && rating.notes.size() <= 500
+            && rating.memberName is string
+            && rating.memberName.size() <= 100
+            && rating.submittedAt == request.time;
+        }
       }
+    }
+
+    // --- REPUTATION COLLECTION ---
+    // Anyone authenticated can read a score. Only the Admin SDK writes one, which these rules don't apply to.
+    match /reputation/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
     }
 
     // --- DEFAULT DENY ALL OTHER PATHS ---
