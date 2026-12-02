@@ -119,6 +119,7 @@ fun MainAppScaffold(
     }
 
     val isChatScreen = currentDestination?.contains("Chat") == true
+    val isProfileScreen = (currentDestination == null || currentDestination.contains("Profile"))
 
     Scaffold(
         topBar = {
@@ -136,8 +137,10 @@ fun MainAppScaffold(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.signOut() }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign Out")
+                    if (isProfileScreen) {
+                        IconButton(onClick = { viewModel.signOut() }) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign Out")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
