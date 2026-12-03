@@ -114,6 +114,7 @@ class FakeMatchingBackend : MatchingBackend {
                 groups[toGroupId] = target!!.copy(group = decision.join.group, memberIds = decision.join.memberIds)
                 MoveResult.Moved(decision.join.group)
             }
+            is MoveDecision.AlreadyMoved -> MoveResult.Moved(decision.group)
             MoveDecision.Stay -> MoveResult.Stayed
             is MoveDecision.Skip -> MoveResult.Skipped(decision.reason)
         }

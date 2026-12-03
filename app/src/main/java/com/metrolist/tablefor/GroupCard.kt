@@ -37,11 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -278,13 +275,11 @@ fun MemberCard(member: GroupMember, reputation: Reputation?) {
     }
 }
 
-/** "Leave group", which asks first. [onLeave] runs only on "Leave". */
+/** "Leave group". It asks first: [onClick] opens [LeaveGroupDialog]. */
 @Composable
-fun LeaveGroupButton(onLeave: () -> Unit, enabled: Boolean = true) {
-    var confirming by rememberSaveable { mutableStateOf(false) }
-
+fun LeaveGroupButton(onClick: () -> Unit, enabled: Boolean = true) {
     OutlinedButton(
-        onClick = { confirming = true },
+        onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = leaveRed),
@@ -297,23 +292,25 @@ fun LeaveGroupButton(onLeave: () -> Unit, enabled: Boolean = true) {
         Spacer(modifier = Modifier.width(8.dp))
         Text(LEAVE_BUTTON, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
+}
 
-    if (confirming) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text(LEAVE_DIALOG_TITLE) },
-            text = { Text(LEAVE_DIALOG_TEXT) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirming = false
-                    onLeave()
-                }) { Text(LEAVE_CONFIRM, color = leaveRed) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirming = false }) { Text(LEAVE_CANCEL) }
-            }
-        )
-    }
+/**
+ * "Leave this group?". [onLeave] runs only on "Leave"; "Stay", or a tap outside, runs [onStay]. The Match tab
+ * shows it outside its list, so it stays open when someone joins and "Leave group" scrolls out of view.
+ */
+@Composable
+fun LeaveGroupDialog(onLeave: () -> Unit, onStay: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onStay,
+        title = { Text(LEAVE_DIALOG_TITLE) },
+        text = { Text(LEAVE_DIALOG_TEXT) },
+        confirmButton = {
+            TextButton(onClick = onLeave) { Text(LEAVE_CONFIRM, color = leaveRed) }
+        },
+        dismissButton = {
+            TextButton(onClick = onStay) { Text(LEAVE_CANCEL) }
+        }
+    )
 }
 
 /** A finished dinner still to rate, above Start Matching. */
@@ -464,7 +461,7 @@ private fun MembersPreview() {
             MembersHeader(3)
             MemberCard(sampleMembers[0], Reputation(4.6, 4.7, 4.5, 4.6, raterCount = 4, dinnerCount = 2))
             MemberCard(sampleMembers[2], null)
-            LeaveGroupButton(onLeave = {})
+            LeaveGroupButton(onClick = {})
         }
     }
 }

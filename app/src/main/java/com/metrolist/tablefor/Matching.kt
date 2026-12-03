@@ -213,6 +213,9 @@ sealed interface MoveDecision {
     /** Your group isn't yours alone any more, or isn't OPEN: stay in it. */
     data object Stay : MoveDecision
 
+    /** You're in the target already and not in yours: the move has happened, so there's nothing to write. */
+    data class AlreadyMoved(val group: DinnerGroup) : MoveDecision
+
     /** This target can't take you. */
     data class Skip(val reason: SkipReason) : MoveDecision
 
@@ -227,6 +230,12 @@ fun moveDecision(
     member: GroupMember,
     freeSlots: List<AvailabilityCell>
 ): MoveDecision {
+    // A move whose reply was lost runs again, and finds itself done.
+    if (mine != null && member.id !in mine.memberIds && target != null && member.id in target.memberIds &&
+        target.status in listOf(STATUS_OPEN, STATUS_FULL)
+    ) {
+        return MoveDecision.AlreadyMoved(target.group)
+    }
     if (mine == null || mine.status != STATUS_OPEN || mine.memberIds != listOf(member.id) || !isWellFormed(mine)) {
         return MoveDecision.Stay
     }

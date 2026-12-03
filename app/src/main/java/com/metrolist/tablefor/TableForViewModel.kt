@@ -50,6 +50,10 @@ class TableForViewModel @JvmOverloads constructor(
     var matchingMessage by mutableStateOf<String?>(null)
         private set
 
+    // Each Start Matching or Leave gets the next number, and signing out moves it on, so a run that an account
+    // started before signing out leaves the next account's progress and messages alone.
+    private var matchingRun = 0
+
     var chatMessages by mutableStateOf<List<ChatMessage>>(emptyList())
         private set
 
@@ -308,6 +312,8 @@ class TableForViewModel @JvmOverloads constructor(
                         remoteGroup.members.any { it.id == activeUserId } &&
                         isCurrentGroup(remoteGroup, finishedGroupIds)
                     ) {
+                        // A message from a Start Matching that didn't work is out of date once a group has come.
+                        if (!isMatching && dinnerGroup?.groupId != remoteGroup.groupId) matchingMessage = null
                         dinnerGroup = remoteGroup
                         listenToGroupUpdates(remoteGroup.groupId)
                         listenToChatMessages(remoteGroup.groupId)
@@ -539,6 +545,7 @@ class TableForViewModel @JvmOverloads constructor(
         isMatching = true
         isFindingGroup = true
         matchingMessage = "Finding a dinner group..."
+        val run = ++matchingRun
 
         viewModelScope.launch {
             try {
@@ -608,11 +615,13 @@ class TableForViewModel @JvmOverloads constructor(
                     e
                 )
 
-                matchingMessage = matchingErrorMessage(e)
+                if (run == matchingRun) matchingMessage = matchingErrorMessage(e)
 
             } finally {
-                isMatching = false
-                isFindingGroup = false
+                if (run == matchingRun) {
+                    isMatching = false
+                    isFindingGroup = false
+                }
             }
         }
     }
@@ -628,6 +637,7 @@ class TableForViewModel @JvmOverloads constructor(
 
         isMatching = true
         matchingMessage = "Leaving dinner group..."
+        val run = ++matchingRun
 
         viewModelScope.launch {
             try {
@@ -660,10 +670,10 @@ class TableForViewModel @JvmOverloads constructor(
                     e
                 )
 
-                matchingMessage = leaveErrorMessage(e)
+                if (run == matchingRun) matchingMessage = leaveErrorMessage(e)
 
             } finally {
-                isMatching = false
+                if (run == matchingRun) isMatching = false
             }
         }
     }
@@ -680,6 +690,7 @@ class TableForViewModel @JvmOverloads constructor(
         dinnerGroup = null
         chatMessages = emptyList()
 
+        matchingRun++
         isMatching = false
         isFindingGroup = false
         matchingMessage = null

@@ -235,6 +235,44 @@ class MatcherTest {
     }
 
     @Test
+    fun `a target that can't take you any more is skipped for the next earlier one, without a pause`() = runTest {
+        appearOnCreate(record("e1", listOf("a"), createdAt = 900), record("e2", listOf("b"), createdAt = 950))
+        val create = backend.beforeCall
+        backend.beforeCall = { call ->
+            create(call)
+            // e1 fills up after the look for earlier groups, just before the move into it.
+            if (call == "move:new1>e1") listOf("c", "d", "e", "f", "g").forEach { backend.someoneJoins("e1", it) }
+        }
+        val result = matcher.startMatching(me, free)
+        assertEquals(MatchedBy.Moved, result.by)
+        assertEquals("e2", result.group.groupId)
+        assertEquals(listOf("move:new1>e1", "move:new1>e2"), moves())
+        assertEquals(STATUS_FULL, backend.groups.getValue("e1").status)
+        assertEquals(SETTLE_MILLIS, currentTime)
+    }
+
+    @Test
+    fun `a move whose reply was lost finds itself done when it runs again`() = runTest {
+        appearOnCreate(record("e1", listOf("a"), createdAt = 900))
+        val create = backend.beforeCall
+        backend.beforeCall = { call ->
+            create(call)
+            // The move went through, but its reply never came, so it runs again on the groups as they are now.
+            if (call == "move:new1>e1") {
+                val mine = backend.groups.getValue("new1")
+                backend.groups["new1"] = mine.copy(
+                    group = mine.group.copy(members = emptyList(), status = STATUS_CANCELLED),
+                    memberIds = emptyList()
+                )
+                backend.someoneJoins("e1", "me")
+            }
+        }
+        val result = matcher.startMatching(me, free)
+        assertEquals(MatchResult(backend.groups.getValue("e1").group, MatchedBy.Moved), result)
+        assertEquals(listOf("move:new1>e1"), moves())
+    }
+
+    @Test
     fun `with only later groups, you stay`() = runTest {
         appearOnCreate(record("later", listOf("a"), createdAt = 2_000), record("also-later", listOf("b"), createdAt = 1_001))
         val result = matcher.startMatching(me, free)

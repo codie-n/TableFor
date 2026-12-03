@@ -3,6 +3,11 @@ package com.metrolist.tablefor
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -121,10 +126,26 @@ class GroupCardTest {
         assertTrue("The score is at the right edge: $badge in $card", card.right - badge.right <= 32.dp)
     }
 
+    /** "Leave group" and its dialog, wired as the Match tab wires them. */
+    @Composable
+    private fun LeaveWithDialog(onLeave: () -> Unit) {
+        var asking by remember { mutableStateOf(false) }
+        LeaveGroupButton(onClick = { asking = true })
+        if (asking) {
+            LeaveGroupDialog(
+                onLeave = {
+                    asking = false
+                    onLeave()
+                },
+                onStay = { asking = false }
+            )
+        }
+    }
+
     @Test
     fun stayChangesNothingAndLeaveLeavesOnce() {
         var leaves = 0
-        compose.setContent { MaterialTheme { LeaveGroupButton(onLeave = { leaves++ }) } }
+        compose.setContent { MaterialTheme { LeaveWithDialog(onLeave = { leaves++ }) } }
 
         compose.onNodeWithText("Leave group").performClick()
         shown("Leave this group?")

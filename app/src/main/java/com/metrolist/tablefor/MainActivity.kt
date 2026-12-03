@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -715,6 +716,8 @@ fun MatchScreen(
     val availableSlots = viewModel.availabilityGrid.filter { it.isAvailable }
     val week = rememberWeekNow()
     val finishedDinner = reviewViewModel.finishedCardDinner
+    // The group whose "Leave this group?" is open.
+    var leaving by rememberSaveable { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -899,9 +902,20 @@ fun MatchScreen(
             }
 
             item {
-                LeaveGroupButton(onLeave = { viewModel.leaveGroup() }, enabled = !isMatching)
+                LeaveGroupButton(onClick = { leaving = group.groupId }, enabled = !isMatching)
             }
         }
+    }
+
+    // Outside the list, so it stays open when someone joins and "Leave group" scrolls out of view.
+    if (group != null && leaving == group.groupId && !viewModel.isFindingGroup) {
+        LeaveGroupDialog(
+            onLeave = {
+                leaving = null
+                viewModel.leaveGroup()
+            },
+            onStay = { leaving = null }
+        )
     }
 }
 

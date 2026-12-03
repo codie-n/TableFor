@@ -134,6 +134,7 @@ class FirestoreMatchingBackend(
                     transaction.update(targetDocument, joinFields(target, member, decision.join))
                     MoveResult.Moved(decision.join.group)
                 }
+                is MoveDecision.AlreadyMoved -> MoveResult.Moved(decision.group)
                 MoveDecision.Stay -> MoveResult.Stayed
                 is MoveDecision.Skip -> MoveResult.Skipped(decision.reason)
             }
@@ -204,7 +205,8 @@ class SharedPrefsLeftGroups(private val context: () -> Context?) : LeftGroups {
     override fun add(userId: String, groupId: String) {
         if (userId.isBlank() || groupId.isBlank()) return
         val prefs = prefs() ?: return fallback.add(userId, groupId)
-        prefs.edit().putStringSet(userId, ids(userId) + groupId).commit()
+        // apply(): the change is seen at once, and written to disk off the main thread.
+        prefs.edit().putStringSet(userId, ids(userId) + groupId).apply()
     }
 
     companion object {

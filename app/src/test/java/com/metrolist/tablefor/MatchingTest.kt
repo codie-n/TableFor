@@ -187,6 +187,18 @@ class MatchingTest {
         assertEquals(STATUS_OPEN, decision.join.status)
     }
 
+    @Test
+    fun `a move that has happened already is found done, and writes nothing`() {
+        val emptied = record("m", emptyList(), STATUS_CANCELLED)
+        val target = record("t", listOf("a", "me"))
+        assertEquals(MoveDecision.AlreadyMoved(target.group), moveDecision(emptied, target, me, listOf(fri7)))
+        val full = record("t", listOf("a", "b", "c", "d", "e", "me"), STATUS_FULL)
+        assertEquals(MoveDecision.AlreadyMoved(full.group), moveDecision(emptied, full, me, listOf(fri7)))
+        // Not when the target is no longer a current group.
+        val finished = record("t", listOf("a", "me"), STATUS_COMPLETED)
+        assertEquals(MoveDecision.Stay, moveDecision(emptied, finished, me, listOf(fri7)))
+    }
+
     // --- Pauses and messages ---
 
     @Test
