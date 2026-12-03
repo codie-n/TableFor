@@ -279,177 +279,8 @@ class FirebaseRepository(
 
     // --- DINNER GROUPS ---
 
-    private fun findSharedAvailability(
-        first: List<AvailabilityCell>,
-        second: List<AvailabilityCell>
-    ): List<AvailabilityCell> {
-        val availableSlots = second
-            .filter { it.isAvailable }
-            .map { it.dayLabel to it.timeSlot }
-            .toSet()
-
-        return first.filter { cell ->
-            cell.isAvailable &&
-                    (cell.dayLabel to cell.timeSlot) in availableSlots
-        }.distinctBy {
-            it.dayLabel to it.timeSlot
-        }
-    }
-
-    suspend fun getOpenGroups(): List<DinnerGroup> {
-        val fs = firestore
-            ?: throw IllegalStateException("Firestore is unavailable")
-
-        val snapshot = fs.collection("dinner_groups")
-            .whereEqualTo("status", "OPEN")
-            .get(com.google.firebase.firestore.Source.SERVER)
-            .await()
-
-        return snapshot.documents.mapNotNull { doc ->
-            doc.toObject(FirestoreDinnerGroup::class.java)
-                ?.toDinnerGroup()
-        }.filter { group ->
-            group.members.size < 6 &&
-                    group.sharedAvailability.isNotEmpty()
-        }
-    }
-
-    suspend fun createDinnerGroup(
-        member: GroupMember,
-        availability: List<AvailabilityCell>
-    ): DinnerGroup {
-        val fs = firestore
-            ?: throw IllegalStateException("Firestore is unavailable")
-
-        val availableSlots = availability
-            .filter { it.isAvailable }
-            .distinctBy { it.dayLabel to it.timeSlot }
-
-        require(availableSlots.isNotEmpty()) {
-            "Please select at least one available time slot."
-        }
-
-        val docRef = fs.collection("dinner_groups").document()
-
-        val newGroup = DinnerGroup(
-            groupId = docRef.id,
-            restaurantName = "To be decided",
-            cuisine = "",
-            neighborhood = "",
-            address = "",
-            timeString = "To be decided",
-            members = listOf(member),
-            status = "OPEN",
-            sharedAvailability = availableSlots
-        )
-
-        val firestoreGroup =
-            FirestoreDinnerGroup.fromDinnerGroup(newGroup)
-
-        docRef.set(firestoreGroup).await()
-
-        saveLocalDinnerGroup(newGroup)
-
-        return newGroup
-    }
-
-    suspend fun joinDinnerGroup(
-        groupId: String,
-        member: GroupMember,
-        availability: List<AvailabilityCell>
-    ): DinnerGroup? {
-        val fs = firestore
-            ?: throw IllegalStateException("Firestore is unavailable")
-
-        val docRef = fs.collection("dinner_groups")
-            .document(groupId)
-
-        val updatedGroup = fs.runTransaction<DinnerGroup?> { transaction ->
-
-            val snapshot = transaction.get(docRef)
-
-            val firestoreGroup = snapshot.toObject(
-                FirestoreDinnerGroup::class.java
-            ) ?: return@runTransaction null
-
-            val group = firestoreGroup.toDinnerGroup()
-
-            // Prevent duplicate membership
-            if (member.id in firestoreGroup.memberIds) {
-                return@runTransaction group
-            }
-
-            // Make sure the group is still accepting members
-            if (group.status != "OPEN" ||
-                firestoreGroup.memberIds.size >= 6) {
-                return@runTransaction null
-            }
-
-            // Calculate overlapping availability
-            val sharedSlots = findSharedAvailability(
-                group.sharedAvailability,
-                availability
-            )
-
-            if (sharedSlots.isEmpty()) {
-                return@runTransaction null
-            }
-
-            val updatedMembers = group.members + member
-
-            val updatedStatus = if (updatedMembers.size >= 6) {
-                "FULL"
-            } else {
-                "OPEN"
-            }
-
-            val newGroup = group.copy(
-                members = updatedMembers,
-                status = updatedStatus,
-                sharedAvailability = sharedSlots
-            )
-
-            val updatedFirestoreGroup =
-                FirestoreDinnerGroup.fromDinnerGroup(newGroup)
-
-            transaction.update(
-                docRef,
-                mapOf(
-                    "memberIds" to updatedFirestoreGroup.memberIds,
-                    "members" to updatedFirestoreGroup.members,
-                    "status" to updatedStatus,
-                    "sharedAvailability" to
-                            updatedFirestoreGroup.sharedAvailability
-                )
-            )
-
-            newGroup
-
-        }.await()
-
-        updatedGroup?.let {
-            saveLocalDinnerGroup(it)
-        }
-
-        return updatedGroup
-    }
-
-    suspend fun findExistingGroup(userId: String): DinnerGroup? {
-        val fs = firestore
-            ?: throw IllegalStateException("Firestore is unavailable")
-
-        val snapshot = fs.collection("dinner_groups")
-            .whereArrayContains("memberIds", userId)
-            .get(com.google.firebase.firestore.Source.SERVER)
-            .await()
-
-        return snapshot.documents.mapNotNull { doc ->
-            doc.toObject(FirestoreDinnerGroup::class.java)
-                ?.toDinnerGroup()
-        }.firstOrNull { group ->
-            group.status in listOf("OPEN", "FULL", "SCHEDULED")
-        }
-    }
+    // Matching's reads and writes (the open groups, your current group, create, join and leave) are in
+    // FirestoreMatching.kt.
 
     private fun getGroupPrefs(): android.content.SharedPreferences? {
         return getApplicationContext()?.getSharedPreferences("tablefor_user_groups", android.content.Context.MODE_PRIVATE)
@@ -580,8 +411,8 @@ class FirebaseRepository(
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
-                val firestoreGroup = snapshot.toObject(FirestoreDinnerGroup::class.java)
-                val group = firestoreGroup?.toDinnerGroup()
+                // A document that can't be read as a group is logged and skipped.
+                val group = snapshot.toDinnerGroupOrNull()
                 if (group != null) {
                     saveLocalDinnerGroup(group)
                     trySend(group)
@@ -610,11 +441,9 @@ class FirebaseRepository(
                 return@addSnapshotListener
             }
 
+            // A document that can't be read as a group is logged and skipped, so it can't stop the listener.
             val group = snapshot?.documents
-                ?.mapNotNull { doc ->
-                    doc.toObject(FirestoreDinnerGroup::class.java)
-                        ?.toDinnerGroup()
-                }
+                ?.mapNotNull { doc -> doc.toDinnerGroupOrNull() }
                 ?.firstOrNull {
                     it.status in listOf("OPEN", "FULL", "SCHEDULED")
                 }
@@ -716,73 +545,6 @@ class FirebaseRepository(
             android.util.Log.e("FirebaseRepository", "Failed to get all user profiles", e)
             emptyMap()
         }
-    }
-
-
-    suspend fun leaveDinnerGroup(
-        groupId: String,
-        userId: String
-    ) {
-        val fs = firestore
-            ?: throw IllegalStateException("Firestore is unavailable")
-
-        require(userId.isNotBlank() && userId == currentUserId) {
-            "Invalid authenticated user."
-        }
-
-        val docRef = fs.collection("dinner_groups")
-            .document(groupId)
-
-        fs.runTransaction { transaction ->
-
-            val snapshot = transaction.get(docRef)
-
-            val firestoreGroup = snapshot.toObject(
-                FirestoreDinnerGroup::class.java
-            ) ?: throw IllegalStateException("Group not found.")
-
-            // The user has already left
-            if (userId !in firestoreGroup.memberIds) {
-                return@runTransaction Unit
-            }
-
-            // Remove the current user
-            val updatedMembers = firestoreGroup.members.filter {
-                it.id != userId
-            }
-
-            val updatedMemberIds = firestoreGroup.memberIds.filter {
-                it != userId
-            }
-
-            // Determine the group's new status
-            val updatedStatus = if (updatedMemberIds.isEmpty()) {
-                "CANCELLED"
-            } else {
-                "OPEN"
-            }
-
-            // Update only the necessary fields
-            transaction.update(
-                docRef,
-                mapOf(
-                    "members" to updatedMembers,
-                    "memberIds" to updatedMemberIds,
-                    "status" to updatedStatus
-                )
-            )
-
-            Unit
-
-        }.await()
-
-        // Only clear the local cache after Firestore succeeds
-        clearLocalDinnerGroup(userId)
-
-        android.util.Log.d(
-            "FirebaseRepository",
-            "Successfully left group $groupId"
-        )
     }
 
 

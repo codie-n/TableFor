@@ -276,6 +276,22 @@ fun MemberCard(member: GroupMember, reputation: Reputation?) {
     }
 }
 
+/** What matching or leaving is doing, or why it didn't work. */
+@Composable
+fun MatchingMessageCard(message: String) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+    }
+}
+
 // --- Previews and sample data ---
 
 /** A fixed week for previews: Thursday Dec 3 2026 to Wednesday Dec 9, at 6:15 PM. */

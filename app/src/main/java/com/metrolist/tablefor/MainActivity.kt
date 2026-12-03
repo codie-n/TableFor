@@ -712,7 +712,8 @@ fun MatchScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (group == null) {
+        // While Start Matching runs, its progress stays on screen until it has found your group.
+        if (group == null || viewModel.isFindingGroup) {
             item {
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -811,26 +812,7 @@ fun MatchScreen(
             }
 
             if (matchingMessage != null) {
-                item {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                matchingMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                }
+                item { MatchingMessageCard(matchingMessage) }
             }
 
             item {
@@ -888,6 +870,10 @@ fun MatchScreen(
 
             items(group.members) { member ->
                 MemberCard(member, reviewViewModel.reputations[member.id])
+            }
+
+            if (matchingMessage != null) {
+                item { MatchingMessageCard(matchingMessage) }
             }
 
             item {

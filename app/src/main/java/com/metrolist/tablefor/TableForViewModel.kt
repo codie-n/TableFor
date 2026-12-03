@@ -15,7 +15,8 @@ import java.util.Locale
 
 class TableForViewModel @JvmOverloads constructor(
     application: Application? = null,
-    private val firebaseRepository: FirebaseRepository? = FirebaseRepository(application?.applicationContext)
+    private val firebaseRepository: FirebaseRepository? = FirebaseRepository(application?.applicationContext),
+    private val matcher: Matcher? = defaultMatcher(application?.applicationContext)
 ) : ViewModel() {
 
     var isLoggedIn by mutableStateOf(firebaseRepository?.isLoggedIn == true)
@@ -40,6 +41,10 @@ class TableForViewModel @JvmOverloads constructor(
         private set
 
     var isMatching by mutableStateOf(false)
+        private set
+
+    /** Start Matching is running. The Match tab shows its progress until it has found your group. */
+    var isFindingGroup by mutableStateOf(false)
         private set
 
     var matchingMessage by mutableStateOf<String?>(null)
@@ -527,10 +532,12 @@ class TableForViewModel @JvmOverloads constructor(
 
     fun startMatching() {
         val repo = firebaseRepository ?: return
+        val matcher = matcher ?: return
 
         if (isMatching) return
 
         isMatching = true
+        isFindingGroup = true
         matchingMessage = "Finding a dinner group..."
 
         viewModelScope.launch {
@@ -551,12 +558,19 @@ class TableForViewModel @JvmOverloads constructor(
                     it.isAvailable
                 }
 
-                require(availableSlots.isNotEmpty()) {
-                    "Please select at least one available time slot."
+                if (availableSlots.isEmpty()) {
+                    matchingMessage = NO_FREE_TIMES_MESSAGE
+                    return@launch
                 }
 
-                repo.saveUserProfile(profile)
-                repo.saveAvailability(activeUserId, availabilityGrid)
+                // Not waited for: offline, a save only finishes once the phone is back online, and matching
+                // doesn't need it.
+                val profileToSave = profile
+                val weekToSave = availabilityGrid
+                viewModelScope.launch {
+                    repo.saveUserProfile(profileToSave)
+                    repo.saveAvailability(activeUserId, weekToSave)
+                }
 
                 val userMember = GroupMember(
                     id = activeUserId,
@@ -567,36 +581,15 @@ class TableForViewModel @JvmOverloads constructor(
                         .ifEmpty { "None" }
                 )
 
-                // Check whether the user already belongs to a group
-                var matchedGroup = repo.findExistingGroup(activeUserId)
+                // Your current group; else the largest open group you can join; else a new group, which
+                // moves into an earlier one if you're still alone in it after a moment.
+                val finalGroup = matcher.startMatching(userMember, availableSlots).group
 
-                if (matchedGroup == null) {
-
-                    // Retrieve open groups, prioritizing larger groups
-                    val openGroups = repo.getOpenGroups()
-                        .sortedByDescending { it.members.size }
-
-                    // Attempt to join a compatible group
-                    for (group in openGroups) {
-                        val joinedGroup = repo.joinDinnerGroup(
-                            groupId = group.groupId,
-                            member = userMember,
-                            availability = availableSlots
-                        )
-
-                        if (joinedGroup != null) {
-                            matchedGroup = joinedGroup
-                            break
-                        }
-                    }
+                if (currentUserId != activeUserId) {
+                    return@launch
                 }
 
-                // Create a group if no compatible group was found
-                val finalGroup = matchedGroup
-                    ?: repo.createDinnerGroup(
-                        member = userMember,
-                        availability = availableSlots
-                    )
+                repo.saveLocalDinnerGroup(finalGroup)
 
                 chatMessages = emptyList()
                 dinnerGroup = finalGroup
@@ -615,11 +608,11 @@ class TableForViewModel @JvmOverloads constructor(
                     e
                 )
 
-                matchingMessage =
-                    "Matching failed: ${e.localizedMessage ?: "Unknown error"}"
+                matchingMessage = matchingErrorMessage(e)
 
             } finally {
                 isMatching = false
+                isFindingGroup = false
             }
         }
     }
@@ -627,7 +620,7 @@ class TableForViewModel @JvmOverloads constructor(
 
 
     fun leaveGroup() {
-        val repo = firebaseRepository ?: return
+        val matcher = matcher ?: return
         val activeUserId = currentUserId
         val currentGroup = dinnerGroup ?: return
 
@@ -638,10 +631,13 @@ class TableForViewModel @JvmOverloads constructor(
 
         viewModelScope.launch {
             try {
-                repo.leaveDinnerGroup(
+                // Tried again while refused. Once you're out, Start Matching won't put you back in it.
+                matcher.leave(
                     currentGroup.groupId,
                     activeUserId
                 )
+
+                firebaseRepository?.clearLocalDinnerGroup(activeUserId)
 
                 if (currentUserId != activeUserId) {
                     return@launch
@@ -664,8 +660,7 @@ class TableForViewModel @JvmOverloads constructor(
                     e
                 )
 
-                matchingMessage =
-                    "Failed to leave group: ${e.localizedMessage}"
+                matchingMessage = leaveErrorMessage(e)
 
             } finally {
                 isMatching = false
@@ -686,6 +681,7 @@ class TableForViewModel @JvmOverloads constructor(
         chatMessages = emptyList()
 
         isMatching = false
+        isFindingGroup = false
         matchingMessage = null
 
         profile = UserProfile()
