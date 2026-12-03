@@ -15,12 +15,17 @@ enum class RatingCategory(val label: String, val hint: String) {
 /** Someone at the table. */
 data class TableMember(val id: String, val name: String)
 
-/** A dinner you were at that's finished. [members] is everyone at the table, you included. */
+/**
+ * A dinner you were at that's finished. [members] is everyone at the table, you included. [completedBy] is who
+ * tapped "We had dinner", and [finisherName] their name in the group's member entries, or null if it isn't there.
+ */
 data class FinishedDinner(
     val groupId: String,
     val restaurantName: String,
     val members: List<TableMember>,
-    val completedAtMillis: Long?
+    val completedAtMillis: Long?,
+    val completedBy: String? = null,
+    val finisherName: String? = null
 )
 
 /** Where a dinner stands on your list. */

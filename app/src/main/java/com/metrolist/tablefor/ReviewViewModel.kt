@@ -54,6 +54,10 @@ class ReviewViewModel(
     var reputations by mutableStateOf<Map<String, Reputation>>(emptyMap())
         private set
 
+    /** Finished dinners whose card on the Match tab was hidden with "Not now", until the app restarts or the user changes. */
+    var hiddenFinishedCards by mutableStateOf<Set<String>>(emptySet())
+        private set
+
     private val reputationJobs = mutableMapOf<String, Job>()
 
     private var savedRatings by mutableStateOf<Map<String, SavedRatings>>(emptyMap())
@@ -92,6 +96,8 @@ class ReviewViewModel(
         reputationJobs.values.forEach { it.cancel() }
         reputationJobs.clear()
         reputations = emptyMap()
+
+        hiddenFinishedCards = emptySet()
     }
 
     /** Follows this user's finished dinners, and for each of them the ratings they gave, until cancelled. */
@@ -209,6 +215,17 @@ class ReviewViewModel(
 
     fun openDinner(groupId: String) {
         openDinnerId = groupId
+    }
+
+    // --- The Match tab's card about a finished dinner ---
+
+    /** The finished dinner the Match tab's card is about, or null for no card. */
+    val finishedCardDinner: FinishedDinner?
+        get() = dinnerForFinishedCard(dinners, ::statusOf, hiddenFinishedCards)
+
+    /** "Not now": hides the card for this dinner. */
+    fun hideFinishedCard(groupId: String) {
+        hiddenFinishedCards = hiddenFinishedCards + groupId
     }
 
     /** Back to the list. The thanks don't come back with the dinner. */

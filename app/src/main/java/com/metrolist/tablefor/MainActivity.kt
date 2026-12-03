@@ -198,6 +198,14 @@ fun MainAppScaffold(
                     reviewViewModel = reviewViewModel,
                     onOpenChat = {
                         navController.navigate(Screen.Chat)
+                    },
+                    onRateDinner = { groupId ->
+                        reviewViewModel.openDinner(groupId)
+                        navController.navigate(Screen.Rate) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -698,13 +706,15 @@ fun ScheduleScreen(viewModel: TableForViewModel = viewModel()) {
 fun MatchScreen(
     viewModel: TableForViewModel = viewModel(),
     reviewViewModel: ReviewViewModel = viewModel(),
-    onOpenChat: () -> Unit = {}
+    onOpenChat: () -> Unit = {},
+    onRateDinner: (groupId: String) -> Unit = {}
 ) {
     val group = viewModel.dinnerGroup
     val isMatching = viewModel.isMatching
     val matchingMessage = viewModel.matchingMessage
     val availableSlots = viewModel.availabilityGrid.filter { it.isAvailable }
     val week = rememberWeekNow()
+    val finishedDinner = reviewViewModel.finishedCardDinner
 
     LazyColumn(
         modifier = Modifier
@@ -714,6 +724,18 @@ fun MatchScreen(
     ) {
         // While Start Matching runs, its progress stays on screen until it has found your group.
         if (group == null || viewModel.isFindingGroup) {
+            if (finishedDinner != null) {
+                item {
+                    FinishedDinnerCard(
+                        headline = finishedHeadline(finishedDinner, reviewViewModel.userId),
+                        title = dinnerTitle(finishedDinner.restaurantName, reviewViewModel.membersToRate(finishedDinner)),
+                        date = dinnerDate(finishedDinner.completedAtMillis),
+                        onRate = { onRateDinner(finishedDinner.groupId) },
+                        onNotNow = { reviewViewModel.hideFinishedCard(finishedDinner.groupId) }
+                    )
+                }
+            }
+
             item {
                 Card(
                     shape = RoundedCornerShape(24.dp),

@@ -5,7 +5,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-// What the Match tab says: the group card and the times still to come.
+// What the Match tab says: the group card, the times still to come, and the card about a finished dinner.
 // Plain Kotlin: nothing here needs Android or Firebase.
 
 /** Where the Match tab reads the time. Tests set their own. */
@@ -40,6 +40,9 @@ const val LEAVE_DIALOG_TITLE = "Leave this group?"
 const val LEAVE_DIALOG_TEXT = "The others stay matched. Start Matching won't put you back in this group."
 const val LEAVE_CONFIRM = "Leave"
 const val LEAVE_CANCEL = "Stay"
+
+const val RATE_YOUR_TABLE = "Rate your table"
+const val NOT_NOW = "Not now"
 
 /** At most this many times show on the card, then "+n more". */
 const val MAX_TIME_CHIPS = 6
@@ -161,3 +164,28 @@ fun groupCardText(group: DinnerGroup, week: WeekNow): GroupCardText {
     )
 }
 
+// --- A finished dinner ---
+
+/**
+ * The dinner the Match tab's card is about: your newest finished dinner, while it's still to rate and you haven't
+ * hidden its card. Null if there's none.
+ */
+fun dinnerForFinishedCard(
+    dinners: List<FinishedDinner>,
+    statusOf: (FinishedDinner) -> DinnerStatus,
+    hidden: Set<String>
+): FinishedDinner? {
+    val newest = newestFirst(dinners).firstOrNull() ?: return null
+    return newest.takeIf { it.groupId !in hidden && statusOf(it) == DinnerStatus.ToRate }
+}
+
+/** Who finished it: you, someone named in the group's member entries, or someone whose name isn't there. */
+fun finishedHeadline(dinner: FinishedDinner, userId: String?): String {
+    val finisher = dinner.completedBy
+    val name = dinner.finisherName?.trim()
+    return when {
+        finisher != null && finisher == userId -> "Your dinner is finished."
+        !name.isNullOrEmpty() -> "$name marked your dinner as finished."
+        else -> "Someone at your table marked your dinner as finished."
+    }
+}

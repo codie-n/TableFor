@@ -421,7 +421,8 @@ private fun Notice(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = Color.Gray, modifier = Modifier.padding(8.dp))
 }
 
-private fun dinnerDate(completedAtMillis: Long?): String? =
+/** A dinner's date as the Rate tab shows it. The Match tab's card about a finished dinner uses it too. */
+internal fun dinnerDate(completedAtMillis: Long?): String? =
     completedAtMillis?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }
 
 // --- Previews ---

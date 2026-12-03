@@ -8,7 +8,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-/** What the Match tab says: the week, the times still to come and the group card. */
+/** What the Match tab says: the week, the times still to come, the group card and the finished-dinner card. */
 class MatchTabTest {
 
     private val honolulu = TimeZone.getTimeZone("Pacific/Honolulu")
@@ -219,4 +219,44 @@ class MatchTabTest {
         assertEquals("Matched on the times you're all free.", MEMBERS_MATCHED_ON)
     }
 
+    // --- A finished dinner ---
+
+    private fun dinner(id: String, at: Long?, completedBy: String? = "b", finisherName: String? = "Ben") =
+        FinishedDinner(id, "To be decided", listOf(TableMember("me", "Me"), TableMember("b", "Ben")), at, completedBy, finisherName)
+
+    @Test
+    fun `the card is about your newest finished dinner, while it's still to rate and not hidden`() {
+        val old = dinner("old", 1)
+        val new = dinner("new", 2)
+        val undated = dinner("undated", null)
+        val toRate = { _: FinishedDinner -> DinnerStatus.ToRate }
+
+        assertEquals(new, dinnerForFinishedCard(listOf(old, undated, new), toRate, emptySet()))
+        assertNull(dinnerForFinishedCard(emptyList(), toRate, emptySet()))
+        assertNull(dinnerForFinishedCard(listOf(old, new), toRate, setOf("new")))
+        assertEquals(old, dinnerForFinishedCard(listOf(old), toRate, setOf("new")))
+
+        val newRated = { d: FinishedDinner -> if (d.groupId == "new") DinnerStatus.Rated else DinnerStatus.ToRate }
+        assertNull(dinnerForFinishedCard(listOf(old, new), newRated, emptySet()))
+        val newLoading = { d: FinishedDinner -> if (d.groupId == "new") DinnerStatus.Loading else DinnerStatus.ToRate }
+        assertNull(dinnerForFinishedCard(listOf(old, new), newLoading, emptySet()))
+    }
+
+    @Test
+    fun `the card says who finished the dinner`() {
+        assertEquals("Ben marked your dinner as finished.", finishedHeadline(dinner("g", 1), "me"))
+        assertEquals("Your dinner is finished.", finishedHeadline(dinner("g", 1, completedBy = "me", finisherName = "Me"), "me"))
+        assertEquals(
+            "Someone at your table marked your dinner as finished.",
+            finishedHeadline(dinner("g", 1, finisherName = null), "me")
+        )
+        assertEquals(
+            "Someone at your table marked your dinner as finished.",
+            finishedHeadline(dinner("g", 1, finisherName = "  "), "me")
+        )
+        assertEquals(
+            "Someone at your table marked your dinner as finished.",
+            finishedHeadline(dinner("g", 1, completedBy = null, finisherName = null), "me")
+        )
+    }
 }

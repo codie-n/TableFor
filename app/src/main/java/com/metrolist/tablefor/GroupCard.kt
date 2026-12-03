@@ -53,8 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// The Match tab's cards, from plain data: the group card, the members and Leave. Nothing here needs
-// Firebase; the text comes from MatchTab.kt.
+// The Match tab's cards, from plain data: the group card, the members, Leave, and the card about a finished
+// dinner. Nothing here needs Firebase; the text comes from MatchTab.kt.
 
 private val leaveRed = Color(0xFFD32F2F)
 
@@ -316,6 +316,51 @@ fun LeaveGroupButton(onLeave: () -> Unit, enabled: Boolean = true) {
     }
 }
 
+/** A finished dinner still to rate, above Start Matching. */
+@Composable
+fun FinishedDinnerCard(
+    headline: String,
+    title: String,
+    date: String?,
+    onRate: () -> Unit,
+    onNotNow: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Star, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    headline,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            if (date != null) {
+                Text(
+                    date,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onRate, shape = RoundedCornerShape(16.dp)) {
+                    Text(RATE_YOUR_TABLE, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onNotNow) { Text(NOT_NOW) }
+            }
+        }
+    }
+}
+
 /** What matching or leaving is doing, or why it didn't work. */
 @Composable
 fun MatchingMessageCard(message: String) {
@@ -424,3 +469,16 @@ private fun MembersPreview() {
     }
 }
 
+@Preview(name = "Finished dinner", showBackground = true)
+@Composable
+private fun FinishedDinnerPreview() {
+    MaterialTheme {
+        FinishedDinnerCard(
+            headline = "Ana marked your dinner as finished.",
+            title = "Dinner with Ana and Ben",
+            date = "Dec 3, 2026",
+            onRate = {},
+            onNotNow = {}
+        )
+    }
+}

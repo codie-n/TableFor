@@ -149,11 +149,14 @@ class FirestoreReviewRepository(
             .associate { (it["id"] as? String).orEmpty() to (it["name"] as? String).orEmpty() }
         val completedAt =
             group.get("completedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) as? Timestamp
+        val completedBy = group.get("completedBy") as? String
         return FinishedDinner(
             groupId = group.id,
             restaurantName = group.get("restaurantName") as? String ?: "",
             members = tableMembers(stringList(group.get("memberIds")), names),
-            completedAtMillis = completedAt?.toDate()?.time
+            completedAtMillis = completedAt?.toDate()?.time,
+            completedBy = completedBy,
+            finisherName = completedBy?.let { names[it] }?.takeIf { it.isNotBlank() }
         )
     }
 
