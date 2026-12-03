@@ -704,6 +704,7 @@ fun MatchScreen(
     val isMatching = viewModel.isMatching
     val matchingMessage = viewModel.matchingMessage
     val availableSlots = viewModel.availabilityGrid.filter { it.isAvailable }
+    val week = rememberWeekNow()
 
     LazyColumn(
         modifier = Modifier
@@ -735,7 +736,7 @@ fun MatchScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    "Connect with 3 to 6 local members for dinner based on your availability.",
+                                    FIND_COMPANIONS_TEXT,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
@@ -868,148 +869,25 @@ fun MatchScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("How Group Matching Works", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("1. Prioritizes open scheduled groups (< 6 members) with matching time slots.", fontSize = 12.sp, color = Color.Gray)
-                        Text("2. Groups 3 to 6 members with overlapping schedule availability.", fontSize = 12.sp, color = Color.Gray)
-                        Text("3. Recommends local restaurants matching budget and dietary preferences.", fontSize = 12.sp, color = Color.Gray)
+                        HOW_MATCHING_WORKS.forEach { line ->
+                            Text(line, fontSize = 12.sp, color = Color.Gray)
+                        }
                     }
                 }
             }
         } else {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.Restaurant, contentDescription = null, tint = Color.White)
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = group.restaurantName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "Matched Dinner Group",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
-                                Text(
-                                    text = "SCHEDULED",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Text("🍽️ ${group.cuisine}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("📍 ${group.neighborhood}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("⏰ ${group.timeString}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("📍 Address: ${group.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // Group Chat Button directly inside Match Screen
-                        Button(
-                            onClick = onOpenChat,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Group Chat", modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open Group Chat", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        FinishDinnerButton(group, reviewViewModel)
-                    }
-                }
+                GroupCard(
+                    text = groupCardText(group, week),
+                    onOpenChat = onOpenChat,
+                    finishButton = { FinishDinnerButton(group, reviewViewModel) }
+                )
             }
 
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Table Group Members (${group.members.size}/6)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text("Matched based on availability, budget, and reliability tier.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    }
-                }
-            }
+            item { MembersHeader(group.members.size) }
 
             items(group.members) { member ->
-                val displayDiet = if (member.diet == "None" || member.diet.isBlank()) "Standard" else member.diet
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(member.name.take(1), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 18.sp)
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column {
-                                Text(member.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text("${member.role} • Diet: $displayDiet", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                            }
-                        }
-                        MemberScoreBadge(reviewViewModel.reputations[member.id])
-                    }
-                }
+                MemberCard(member, reviewViewModel.reputations[member.id])
             }
 
             item {
