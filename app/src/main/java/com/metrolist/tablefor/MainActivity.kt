@@ -877,19 +877,7 @@ fun MatchScreen(
             }
 
             item {
-                OutlinedButton(
-                    onClick = { viewModel.leaveGroup() },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD32F2F)),
-                    border = BorderStroke(1.dp, Color(0xFFD32F2F)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Rematch", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Leave Group & Rematch", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
+                LeaveGroupButton(onLeave = { viewModel.leaveGroup() }, enabled = !isMatching)
             }
         }
     }

@@ -35,6 +35,12 @@ const val TIMES_HEADING_YOURS = "Your free times"
 const val TIMES_PASSED_LINE =
     "All of this group's times have passed. Leave the group and match again to find a new table."
 
+const val LEAVE_BUTTON = "Leave group"
+const val LEAVE_DIALOG_TITLE = "Leave this group?"
+const val LEAVE_DIALOG_TEXT = "The others stay matched. Start Matching won't put you back in this group."
+const val LEAVE_CONFIRM = "Leave"
+const val LEAVE_CANCEL = "Stay"
+
 /** At most this many times show on the card, then "+n more". */
 const val MAX_TIME_CHIPS = 6
 

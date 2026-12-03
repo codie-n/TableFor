@@ -53,8 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// The Match tab's cards, from plain data: the group card and the members. Nothing here needs Firebase;
-// the text comes from MatchTab.kt.
+// The Match tab's cards, from plain data: the group card, the members and Leave. Nothing here needs
+// Firebase; the text comes from MatchTab.kt.
+
+private val leaveRed = Color(0xFFD32F2F)
 
 /** Your current week and the time now, from [MatchClock], read again every minute so passed times drop off. */
 @Composable
@@ -276,6 +278,44 @@ fun MemberCard(member: GroupMember, reputation: Reputation?) {
     }
 }
 
+/** "Leave group", which asks first. [onLeave] runs only on "Leave". */
+@Composable
+fun LeaveGroupButton(onLeave: () -> Unit, enabled: Boolean = true) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+
+    OutlinedButton(
+        onClick = { confirming = true },
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = leaveRed),
+        border = BorderStroke(1.dp, if (enabled) leaveRed else leaveRed.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+    ) {
+        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(LEAVE_BUTTON, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(LEAVE_DIALOG_TITLE) },
+            text = { Text(LEAVE_DIALOG_TEXT) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    onLeave()
+                }) { Text(LEAVE_CONFIRM, color = leaveRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) { Text(LEAVE_CANCEL) }
+            }
+        )
+    }
+}
+
 /** What matching or leaving is doing, or why it didn't work. */
 @Composable
 fun MatchingMessageCard(message: String) {
@@ -371,7 +411,7 @@ private fun WithRestaurantPreview() {
     MaterialTheme { GroupCard(groupCardText(group, sampleWeek), onOpenChat = {}) }
 }
 
-@Preview(name = "Members", showBackground = true)
+@Preview(name = "Members and Leave", showBackground = true)
 @Composable
 private fun MembersPreview() {
     MaterialTheme {
@@ -379,6 +419,7 @@ private fun MembersPreview() {
             MembersHeader(3)
             MemberCard(sampleMembers[0], Reputation(4.6, 4.7, 4.5, 4.6, raterCount = 4, dinnerCount = 2))
             MemberCard(sampleMembers[2], null)
+            LeaveGroupButton(onLeave = {})
         }
     }
 }
